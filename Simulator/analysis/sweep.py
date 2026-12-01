@@ -1764,10 +1764,103 @@ def study_pitchfix(args) -> None:
     run_batch(pitchfix_jobs())
 
 
+# -- AUTOTUNE: test-day rehearsal (30 Nov) --------------------------------
+# The three generated missions (tools/autotune_missions.py) flown at their
+# speeds on the 20 m tether, the 1 m spine, shipped gains, the extension
+# with auto-righting on and SURF TRACK off, cards started by
+# tools/autotune_supervisor.CardScheduler; plus forced events at 1.0 m/s.
+AUTOTUNE_MISSIONS = Path("runs/autotune/missions")
+
+
+def rollover_episodes(t, roll, limit=45.0, merge_s=3.0) -> list[dict]:
+    """Spells beyond `limit` degrees, crossings less than merge_s apart
+    counted as one (the roll flickers about the limit while upset)."""
+    over = np.flatnonzero(np.abs(roll) > limit)
+    eps = []
+    for i in over:
+        if eps and t[i] - t[eps[-1][1]] < merge_s:
+            eps[-1][1] = i
+        else:
+            eps.append([i, i])
+    return [{"t": round(float(t[a]), 1), "s": round(float(t[b] - t[a]), 1),
+             "peak": round(float(np.abs(roll[a:b + 1]).max()), 1)} for a, b in eps]
+
+
+def score_autotune(run: Path) -> dict:
+    rows = [r for r in csv.DictReader(open(run / "truth.csv")) if r.get("jig", "0") == "0"]
+    meta = json.loads((run / "meta.json").read_text())
+    t = np.array([float(r["t_boat"]) for r in rows]) - meta["t_start_boat"]   # the events' clock
+    z = np.array([float(r["depth"]) for r in rows])
+    roll = np.array([float(r["roll"]) for r in rows])
+    bs = np.array([float(r["boat_speed"]) for r in rows])
+    st = np.array([r.get("cal_state", "") for r in rows])
+    card = np.array([r.get("cal_card", "") for r in rows])
+    ph = np.array([r.get("cal_phase", "") for r in rows])
+    events = [json.loads(l) for l in open(run / "autotune_events.jsonl")] if (run / "autotune_events.jsonl").exists() else []
+    started = [e for e in events if "card" in e]
+    base = st == "base"
+    ramp = ph == "ramp"
+    eps = rollover_episodes(t, roll)
+    out = {"cards_started": [f"{e['leg']}:{e['card']}" for e in started],
+           "skipped": [e["skip"] for e in events if "skip" in e],
+           "base_depth_med": round(float(np.median(z[base])), 2) if base.any() else None,
+           "base_depth_range": [round(float(np.percentile(z[base], 2)), 2), round(float(np.percentile(z[base], 98)), 2)]
+           if base.any() else None,
+           "deepest": round(float(z.max()), 2), "max_roll": round(float(np.abs(roll).max()), 1),
+           "rollovers": len(eps), "rollover_episodes": eps,
+           "boat_speed_drop_in_ramp": round(float(np.median(bs) - bs[ramp].min()), 3) if ramp.any() else None,
+           "ramp_seconds": round(float(ramp.sum() * 0.1), 1)}
+    # Per line: the card's own stretch, then the turn after it (base hold)
+    # up to the next line's card.
+    for k, e in enumerate(started):
+        t1 = started[k + 1]["t"] if k + 1 < len(started) else t[-1] + 1.0
+        w = (t >= e["t"]) & (t < t1)
+        m = w & (card == e["card"]) & ~base
+        turn = w & base
+        leg = {"card_s": round(float(m.sum() * 0.1), 1), "budget_s": e.get("budget_s")}
+        if m.any():
+            leg.update(depth=[round(float(z[m].min()), 2), round(float(z[m].max()), 2)],
+                       max_roll=round(float(np.abs(roll[m]).max()), 1),
+                       paused_s=round(float((m & (st == "paused")).sum() * 0.1), 1))
+        if turn.any():
+            leg["after"] = {"depth": [round(float(z[turn].min()), 2), round(float(z[turn].max()), 2)],
+                            "max_roll": round(float(np.abs(roll[turn]).max()), 1)}
+        leg["rollovers"] = [x for x in eps if e["t"] <= x["t"] < t1]
+        out[f"line{e['leg']}_{e['card'].replace(' ', '')}"] = leg
+    return out
+
+
+def autotune_jobs():
+    sets, geo = _compact_sets("spine", arm=668, k=1.0)
+    jobs = []
+    for v, extra, tag in ((0.8, [], ""), (1.0, [], ""), (1.2, [], ""),
+                          (1.0, ["--kick", "330:250"], "_kick"),
+                          (1.0, ["--slow", "475:487:0.25"], "_slow")):
+        cmp = AUTOTUNE_MISSIONS / (f"autotune_v{v:.1f}".replace(".", "p") + ".cmp")
+        argv = ["--start", "10:31:30", "--mission", str(cmp), "--mission-speed", str(v), "--autotune",
+                "--autoright-only", "--init-depth", "4", "--warmup", "68", "--terrain", "flat:60",
+                "--param-file", PITCH_PARAMS["softer"],
+                "--set", "cable.length=20", "--set", "cable.segments=20", "--set", "cable.model=inextensible",
+                *sets, "--ext-set", "tether_length_m=20.0", *extra]
+        rid = f"sw_AT_v{v:.1f}".replace(".", "p") + tag
+        jobs.append((rid, argv, score_autotune, {"study": "autotune", "speed": v, "variant": tag or "base"}))
+    return jobs
+
+
+def study_autotune(args) -> None:
+    jobs = autotune_jobs()
+    run_batch(jobs)
+    for rid, _, score, _ in jobs:              # rescore with the current scorer
+        res = load_results().get(rid)
+        if res and (RUNS / rid / "truth.csv").exists():
+            res["score"] = score(RUNS / rid)
+            save_result(rid, res)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("study", choices=["righting", "early", "maxdepth", "fixed", "spacing", "grid", "rescore-grid", "steady", "dz0", "jog", "dt", "dzsel", "towpt", "ballast", "geometry", "recipe", "recipe-spacing", "inx-hold", "inx-turns", "rates", "bottom", "altitude", "bridle", "spine", "spine2", "tails", "length", "pitch", "tether20", "pitchfix", "rank"])
+    ap.add_argument("study", choices=["righting", "early", "maxdepth", "fixed", "spacing", "grid", "rescore-grid", "steady", "dz0", "jog", "dt", "dzsel", "towpt", "ballast", "geometry", "recipe", "recipe-spacing", "inx-hold", "inx-turns", "rates", "bottom", "altitude", "bridle", "spine", "spine2", "tails", "length", "pitch", "tether20", "pitchfix", "autotune", "rank"])
     ap.add_argument("--vertical-pwm", type=int, default=1900)
     ap.add_argument("--roll-min-depth", type=float, default=0.0)
     ap.add_argument("--descent-start", type=float, default=0.0)
@@ -1785,7 +1878,7 @@ def main(argv=None) -> int:
     WORKERS = args.workers
     {"righting": study_righting, "early": study_early, "grid": study_grid, "rescore-grid": rescore_grid, "steady": study_steady, "dz0": study_dz0, "jog": study_jog, "dt": study_dt, "dzsel": study_dzsel, "towpt": study_towpt, "ballast": study_ballast, "geometry": study_geometry, "recipe": study_recipe,
      "recipe-spacing": study_recipe_spacing, "inx-hold": study_inx_hold,
-     "inx-turns": study_inx_turns, "rates": study_rates, "bottom": study_bottom, "altitude": study_altitude, "bridle": study_bridle, "spine": study_spine, "spine2": study_spine2, "tails": study_tails, "length": study_length, "pitch": study_pitch, "tether20": study_tether20, "pitchfix": study_pitchfix, "fixed": study_fixed,
+     "inx-turns": study_inx_turns, "rates": study_rates, "bottom": study_bottom, "altitude": study_altitude, "bridle": study_bridle, "spine": study_spine, "spine2": study_spine2, "tails": study_tails, "length": study_length, "pitch": study_pitch, "tether20": study_tether20, "pitchfix": study_pitchfix, "autotune": study_autotune, "fixed": study_fixed,
      "maxdepth": study_maxdepth,
      "spacing": study_spacing, "rank": lambda a: print(rank_righting())}[args.study](args)
     return 0

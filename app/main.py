@@ -484,6 +484,22 @@ SURF_RIGHTING_TIMEOUT_S = 30.0
 # centred: the roll controller alone, no collective. Either way the
 # rescue ends in ALT_HOLD.
 SURF_STABILIZE_RIGHTING_TIMEOUT_S = 60.0
+# One surface zone for the shore-launch guard and auto-righting (owner,
+# 1 Dec): shallower than this, armed MANUAL means launch transit (full up)
+# and a rolled fish is righted in STABILIZE; deeper, MANUAL is a pilot or
+# the auto-righting snap flying it, and the guard leaves RC3 alone.
+SURFACE_ZONE_DEPTH_M = 1.0
+# At the surface the MANUAL snap does not work: full wing differential
+# with the wings half out of the water whips the fish past upright, so it
+# never settles inside SURF_RIGHTED_ROLL_DEG and the drill burns its whole
+# timeout (autotune rehearsal, 1 Dec: 30 s every time), while STABILIZE's
+# roll controller levels it in 2-5 s. So a fish rolled over shallower
+# than this goes straight to STABILIZE (also mid-drill, if the snap brings
+# it up); the snap is for roll-overs at depth, where it rights in ~2 s.
+# Its descent then starts at this fraction of full down instead of from
+# neutral, so it does not idle at the surface waiting for the ramp.
+AUTORIGHT_SURFACE_DEPTH_M = SURFACE_ZONE_DEPTH_M
+AUTORIGHT_SURFACE_DESCENT_START_FRAC = 0.5
 # A mode change is re-sent once a second until HEARTBEAT confirms it,
 # giving up after this long.
 SURF_MODE_CONFIRM_S = 5.0
@@ -6976,7 +6992,9 @@ def _set_thrust_command(direction: str | None, pwm: int, source: str,
 
     ``direction`` is ``"up"``/``"down"``/``None``; ``None`` stops the
     override (short-circuits to ``_stop_thrust_thread``). ``source`` is
-    ``"operator"``, ``"surftrack"``, ``"autoright"`` or ``"launch_guard"``.
+    ``"operator"``, ``"surftrack"``, ``"autoright"``, ``"launch_guard"`` or
+    ``"calibration"`` (the autotune cards, which yield to every other
+    source but surf-track).
     ``roll_pwm`` also holds RC2 (the roll stick); only the auto-righting
     drill uses it.
 
@@ -7021,7 +7039,7 @@ def _set_thrust_command(direction: str | None, pwm: int, source: str,
                 return False
             _thrust_operator_last_hit = now
             roll_pwm = None
-        elif source in ("surftrack", "autoright"):
+        elif source in ("surftrack", "autoright", "calibration"):
             # An operator hit or cooldown blocks the loop entirely, so
             # it does not have to poll the state before writing -- the
             # write itself checks.
@@ -7033,8 +7051,12 @@ def _set_thrust_command(direction: str | None, pwm: int, source: str,
                     and now - _thrust_operator_last_hit
                     < SURF_OPERATOR_COOLDOWN_S):
                 return False
-            if (source == "surftrack"
+            if (source in ("surftrack", "calibration")
                     and _thrust_source in ("autoright", "launch_guard")
+                    and _thrust_deadline is not None
+                    and now < _thrust_deadline):
+                return False
+            if (source == "surftrack" and _thrust_source == "calibration"
                     and _thrust_deadline is not None
                     and now < _thrust_deadline):
                 return False
@@ -7052,6 +7074,18 @@ def _set_thrust_command(direction: str | None, pwm: int, source: str,
         _thrust_deadline = now + _THRUST_KEEPALIVE_S
     _start_thrust_thread_if_needed()
     return True
+
+
+def _thrust_operator_holding() -> bool:
+    """True while the operator holds RC3 or is inside the cooldown after
+    their last input."""
+    now = time.monotonic()
+    with _thrust_lock:
+        if (_thrust_source == "operator" and _thrust_deadline is not None
+                and now < _thrust_deadline):
+            return True
+        return (_thrust_operator_last_hit is not None
+                and now - _thrust_operator_last_hit < SURF_OPERATOR_COOLDOWN_S)
 
 
 def get_thrust_status_snapshot() -> dict:
@@ -7087,7 +7121,9 @@ def get_thrust_status_snapshot() -> dict:
 # This winged towfish dives at its passive/disarmed surface position. During
 # a shore launch MANUAL is the intentional transit mode, so an armed fish in
 # MANUAL must never be allowed to retain neutral/down wing collective. Keep
-# RC3 at its full-up endpoint until either condition clears. All writes use
+# RC3 at its full-up endpoint until either condition clears, or the fish is
+# below SURFACE_ZONE_DEPTH_M: MANUAL at depth is a pilot (or the
+# auto-righting snap) flying it, not a launch. An unknown depth lifts. All writes use
 # the shared thrust path above, giving this safety interlock priority over
 # widget jog and surf-track commands without creating a second RC3 writer.
 _LAUNCH_LIFT_POLL_S = 0.2
@@ -7102,12 +7138,15 @@ class LaunchLiftGuard:
 
     def _tick(self) -> None:
         hb = _cached_heartbeat_snapshot()
+        depth = _get_towfish_depth_m()
         # Auto-righting flies MANUAL on purpose (stick neutral + roll
         # stick); the guard stands down until the rescue is over.
         should_lift = (
             hb.get("armed") is True
             and hb.get("custom_mode") == MODE_MANUAL
             and not _autoright.is_active()
+            and not (isinstance(depth, (int, float))
+                     and depth >= SURFACE_ZONE_DEPTH_M)
         )
         with self._lock:
             was_active = self._active
@@ -7150,7 +7189,7 @@ class LaunchLiftGuard:
         return {
             "active": active,
             "pwm": Z_PWM_MAX if active else Z_PWM_NEUTRAL,
-            "condition": "armed_manual",
+            "condition": "armed_manual_surface",
         }
 
 
@@ -8043,14 +8082,20 @@ def _wrap180(deg: float) -> float:
     return (deg + 180.0) % 360.0 - 180.0
 
 
+def _at_surface(fish_depth) -> bool:
+    return (isinstance(fish_depth, (int, float))
+            and fish_depth < AUTORIGHT_SURFACE_DEPTH_M)
+
+
 class AutoRightController:
     """Simulated pilot for an inverted fish, independent of SURF TRACK.
 
     States: ``disabled`` / ``idle`` / ``waiting`` (rolled past
     :data:`SURF_INVERT_ROLL_DEG`, not yet for :data:`SURF_INVERT_DWELL_S`)
-    / ``manual`` (the drill: vertical stick plus roll stick toward upright)
-    / ``stabilize`` (sticks centred, if the drill has not worked in
-    :data:`SURF_RIGHTING_TIMEOUT_S`) / ``descending`` (ALT_HOLD, a ramped
+    / ``manual`` (the drill: vertical stick plus roll stick toward upright,
+    for a roll-over at depth) / ``stabilize`` (sticks centred: at once for a
+    fish rolled over at the surface, or if the drill reaches the surface or
+    has not worked in :data:`SURF_RIGHTING_TIMEOUT_S`) / ``descending`` (ALT_HOLD, a ramped
     descent back to the depth the fish had when the boat entered the
     turn). It never enables SURF TRACK: that loop holds while a rescue is
     active and resumes afterwards only if it was already on.
@@ -8097,6 +8142,8 @@ class AutoRightController:
         self._upright_history: collections.deque = collections.deque()
         # Roll stick direction (+1 right / -1 left), latched for one snap.
         self._roll_dir: int | None = None
+        # The rescue has been at the surface (STABILIZE instead of the snap).
+        self._surfaced = False
         # Tether twist.
         self._last_roll_deg: float | None = None
         self._twist_persisted = tether_twist_turns
@@ -8174,6 +8221,7 @@ class AutoRightController:
         self._resume_depth_m = None
         self._last_command = None
         self._last_down_gate_reason = None
+        self._surfaced = False
 
     # -- inputs --------------------------------------------------------
     def _poll_nav(self, now, fish_depth, abs_roll) -> None:
@@ -8257,7 +8305,7 @@ class AutoRightController:
             elif self.state in ("idle", "waiting", "descending"):
                 fire = self._should_fire_locked(now)
                 if fire and self._armed_watch:
-                    mode_to_send = self._start_locked(now)
+                    mode_to_send = self._start_locked(now, fish_depth)
                     send = ("release",)
                 elif self.state == "descending":
                     mode_to_send, send = self._plan_locked(
@@ -8305,10 +8353,12 @@ class AutoRightController:
             return False
         return now - self._inverted_since >= SURF_INVERT_DWELL_S
 
-    def _start_locked(self, now) -> int:
-        """Enter the MANUAL drill and return the mode to request."""
+    def _start_locked(self, now, fish_depth=None) -> int:
+        """Enter the MANUAL drill -- or STABILIZE, at the surface -- and
+        return the mode to request."""
         restart = self.is_rescue_locked()
-        self.state = "manual"
+        surface = _at_surface(fish_depth)
+        self.state = "stabilize" if surface else "manual"
         if not restart:
             self._rescue_started_at = now
             fresh = (self._turn_entry_at is not None
@@ -8321,6 +8371,11 @@ class AutoRightController:
         self._roll_dir = None
         self._last_command = None
         self._last_down_gate_reason = None
+        self._surfaced = surface
+        if surface:
+            self._note(f"rolled over at the surface ({fish_depth:.1f} m): "
+                       "STABILIZE, sticks centred")
+            return self._request_mode_locked(now, MODE_STABILIZE)
         self._note("rolled over: MANUAL, vertical "
                    f"{autoright_vertical_pwm} us + roll toward upright")
         return self._request_mode_locked(now, MODE_MANUAL)
@@ -8384,6 +8439,15 @@ class AutoRightController:
 
         if self.state in ("manual", "stabilize"):
             stabilize = self.state == "stabilize"
+            if not stabilize and _at_surface(fish_depth):
+                self.state = "stabilize"
+                self._surfaced = True
+                self._phase_since = now
+                self._righted_since = None
+                self._last_command = None
+                self._note(f"at the surface ({fish_depth:.1f} m): STABILIZE")
+                return self._request_mode_locked(now, MODE_STABILIZE), \
+                    ("release",)
             if (not stabilize
                     and now - self._phase_since >= SURF_RIGHTING_TIMEOUT_S):
                 self.state = "stabilize"
@@ -8409,7 +8473,10 @@ class AutoRightController:
                 if now - self._righted_since >= SURF_RIGHTED_HOLD_S:
                     self.state = "descending"
                     self._phase_since = now
-                    self._descent_frac = autoright_descent_start_frac
+                    self._descent_frac = (max(autoright_descent_start_frac,
+                                              AUTORIGHT_SURFACE_DESCENT_START_FRAC)
+                                          if self._surfaced
+                                          else autoright_descent_start_frac)
                     self._last_tick_ts = now
                     # Roll stick centred before ALT_HOLD takes over.
                     cmd = {"direction": "up", "pwm": Z_PWM_NEUTRAL,
@@ -8527,6 +8594,428 @@ class AutoRightController:
 
 
 _autoright = AutoRightController()
+
+
+# --- Calibration cards (autotune test day) -------------------------------
+# Scripted maneuvers flown while the tow boat runs a fixed mission, so the
+# simulator can be fitted to the logs afterwards (tools/autotune_*.py).
+# A supervisor starts one card per transect over /vehicle/calibration; the
+# card runs here, on the fish's computer, so its timing does not depend on
+# the network. Between cards (and through every turn) the session holds
+# the base depth. Owner rules: max depth is found by ramping the stick, not
+# stabbing it (a sudden dive's drag spike stalls the boat); a roll-over is
+# not an abort -- auto-righting rights the fish and the card resumes if its
+# time allows, with the episode recorded; the only hard stop is depth.
+CAL_BASE_DEPTH_M = 4.0
+CAL_DEPTH_TOL_M = 0.3
+CAL_SEEK_UP_PWM = 1700
+CAL_SEEK_DOWN_PWM = 1300
+CAL_SEEK_TIMEOUT_S = 60.0
+CAL_STEP_UP_PWM = 1800
+CAL_STEP_DOWN_PWM = 1200
+CAL_RAMP_US_PER_S = 12.0           # 1500 -> 1100 (full down) in 33 s
+CAL_RAMP_FLOOR_PWM = Z_PWM_MIN
+CAL_RAMP_BACKOFF_FRAC = 0.2        # of the ramp so far, when the boat slows
+CAL_BOAT_SLOW_MPS = 0.1            # below the mission speed
+CAL_STALL_RATE_MPS = 0.02          # dive rate under this for CAL_STALL_S = limit
+CAL_STALL_S = 5.0
+# The ramp-dive is meant to find the deepest the fish can fly, so these
+# are safety nets, not targets: deep water, and well below what a 20 m
+# tether reaches at tow speed. A card's params can set a shallower
+# "limit" for a site that needs one.
+CAL_DIVE_LIMIT_M = 15.0
+CAL_HARD_LIMIT_M = 16.0            # always stop
+# The climb back to base uses the full jog-up stick; the reserve assumes
+# this rate so the fish is at base for the end zone and the turn.
+CAL_RETURN_UP_PWM = 1800
+CAL_CLIMB_RATE_MPS = 0.25
+CAL_RETURN_MARGIN_S = 5.0
+CAL_ROLLOVER_DEG = 45.0
+CAL_COAST_S = 8.0
+CAL_COAST_MIN_DEPTH_M = 5.0
+CAL_CARD_CODES = {None: 0, "trim": 1, "steps": 2, "ramp-dive": 3, "coast": 4, "coast+steps": 5}
+CAL_STATE_CODES = {"off": 0, "base": 1, "card": 2, "return": 3, "paused": 4, "cancelled": 5}
+
+
+def calibration_card_phases(card: str, params: dict | None = None) -> list[dict]:
+    """The phases a card flies, as data (shared with the supervisor and
+    the tests). Kinds: ``seek`` (jog to a depth, then let ALT_HOLD hold
+    it), ``hold`` (hands off), ``stick`` (a fixed RC3), ``ramp`` (down
+    stick ramped from neutral), ``coast`` (STABILIZE, stick centred)."""
+    p = params or {}
+    base = CAL_BASE_DEPTH_M
+    steps = [{"kind": "seek", "depth": base},
+             {"kind": "hold", "dur": 5.0},
+             {"kind": "stick", "pwm": CAL_STEP_UP_PWM, "dur": 8.0},
+             {"kind": "hold", "dur": 12.0},
+             {"kind": "stick", "pwm": CAL_STEP_DOWN_PWM, "dur": 8.0},
+             {"kind": "hold", "dur": 12.0}]
+    if card == "trim":
+        return [{"kind": "seek", "depth": float(p.get("depth", base))},
+                {"kind": "hold", "dur": None}]                    # until the budget
+    if card == "steps":
+        return steps
+    if card == "ramp-dive":
+        return [{"kind": "seek", "depth": base},
+                {"kind": "ramp"},
+                {"kind": "hold", "dur": 5.0}]
+    if card == "coast":
+        return [{"kind": "seek", "depth": CAL_COAST_MIN_DEPTH_M},
+                {"kind": "coast", "dur": CAL_COAST_S}]
+    if card == "coast+steps":
+        return [{"kind": "seek", "depth": CAL_COAST_MIN_DEPTH_M},
+                {"kind": "coast", "dur": CAL_COAST_S}] + steps
+    raise ValueError(f"unknown calibration card {card!r}")
+
+
+class CalibrationController:
+    """Flies calibration cards for the autotune test day.
+
+    States: ``off`` / ``base`` (session on, holding the base depth) /
+    ``card`` / ``return`` (back to the base depth before the card's
+    budget runs out) / ``paused`` (auto-righting is flying the fish) /
+    ``cancelled`` (the operator took the stick; nothing moves until a new
+    session starts). Writes RC3 as source ``calibration``, which yields
+    to the operator, the launch guard and auto-righting.
+    """
+
+    def __init__(self):
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self.state = "off"
+        self.last_event: str | None = None
+        self.last_event_at: datetime | None = None
+        self._reset_card_locked()
+        self.leg: int | None = None
+        self.mission_speed: float | None = None
+        self.rollovers: list[dict] = []
+        self._ro: dict | None = None            # roll-over in progress
+        self._mode_wanted: int | None = None
+        self._mode_sent_at: float | None = None
+        self._bin_tick = 0
+        self._bin_last: tuple | None = None
+
+    def _reset_card_locked(self) -> None:
+        self.card: str | None = None
+        self.params: dict = {}
+        self._phases: list[dict] = []
+        self._phase_i = 0
+        self._phase_since: float | None = None
+        self._deadline: float | None = None
+        self._ramp_pwm = Z_PWM_NEUTRAL
+        self._stall_since: float | None = None
+        self._depth_hist: collections.deque = collections.deque()
+        self._last_cmd: dict | None = None
+        self.result: dict = {}
+
+    # -- lifecycle -------------------------------------------------------
+    def start_session(self, mission_speed: float | None = None, thread: bool = True) -> None:
+        """Hold the base depth and accept cards. ``thread=False`` leaves the
+        ticking to the caller (the simulator ticks on its own clock)."""
+        with self._lock:
+            self.mission_speed = mission_speed
+            self.state = "base"
+            self._reset_card_locked()
+            self._note("session on")
+        if thread and (self._thread is None or not self._thread.is_alive()):
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._run, name="calibration", daemon=True)
+            self._thread.start()
+
+    def stop_session(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        _set_thrust_command(None, Z_PWM_NEUTRAL, source="calibration")
+        with self._lock:
+            self._thread = None
+            self.state = "off"
+            self._reset_card_locked()
+            self._note("session off")
+
+    def start_card(self, card: str, params: dict | None = None, budget_s: float = 90.0,
+                   leg: int | None = None, mission_speed: float | None = None) -> dict:
+        phases = calibration_card_phases(card, params)    # raises on an unknown card
+        if self.state in ("off", "cancelled"):
+            self.start_session(mission_speed)
+        now = time.monotonic()
+        with self._lock:
+            self._reset_card_locked()
+            self.card, self.params, self._phases = card, dict(params or {}), phases
+            self._phase_since = now
+            self._deadline = now + float(budget_s)
+            self.leg = leg
+            if mission_speed is not None:
+                self.mission_speed = float(mission_speed)
+            self.state = "card"
+            self._note(f"card {card} (leg {leg}, {budget_s:.0f} s)")
+            return self._snapshot_locked()
+
+    def stop_card(self) -> None:
+        with self._lock:
+            if self.state in ("card", "paused"):
+                self.state = "return"
+                self._note("card stopped")
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self._tick()
+            except Exception:
+                logger.exception("CalibrationController tick failed")
+            self._stop_event.wait(SURF_TICK_S)
+
+    def _note(self, event: str) -> None:
+        logger.info("Calibration: %s", event)
+        self.last_event = event
+        self.last_event_at = datetime.now()
+
+    # -- loop --------------------------------------------------------------
+    def _tick(self) -> None:
+        now = time.monotonic()
+        depth = _get_towfish_depth_m()
+        attitude = get_towfish_attitude() or {}
+        roll = attitude.get("roll")
+        abs_roll = abs(roll) if isinstance(roll, (int, float)) else None
+        veh = get_vehicle_status_snapshot(depth_m=depth, use_heartbeat_cache=True)
+        mode = veh.get("custom_mode")
+        speed = _sonar_history.latest_speed_ms()
+        with self._lock:
+            if self.state in ("off", "cancelled"):
+                return
+            if depth is not None:
+                self._depth_hist.append((now, depth))
+                while self._depth_hist and self._depth_hist[0][0] < now - 10.0:
+                    self._depth_hist.popleft()
+            self._watch_rollover_locked(now, abs_roll, depth)
+            if _autoright.is_active():
+                if self.state != "paused":
+                    self._resume_state = self.state
+                    self.state = "paused"
+                    self._note("paused: auto-righting")
+                self._last_cmd = None
+                cmd = ("release", None)
+            else:
+                if self.state == "paused":
+                    self.state = getattr(self, "_resume_state", "base")
+                    self._phase_since = now
+                    self._note("resumed after auto-righting")
+                cmd = self._plan_locked(now, depth, abs_roll, mode, speed)
+            snap = self._snapshot_locked()
+        self._apply(cmd)
+        self._queue_bin_values(snap)
+
+    def _watch_rollover_locked(self, now, abs_roll, depth) -> None:
+        """Record every roll past CAL_ROLLOVER_DEG: how long, how far, how
+        much depth it cost, and how long until level again."""
+        if abs_roll is None:
+            return
+        ro = self._ro
+        if ro is None and abs_roll > CAL_ROLLOVER_DEG:
+            self._ro = {"start": now, "peak_roll": abs_roll, "depth0": depth, "min_depth": depth,
+                        "card": self.card, "leg": self.leg}
+            self._note(f"roll-over ({abs_roll:.0f} deg)")
+            return
+        if ro is not None:
+            ro["peak_roll"] = max(ro["peak_roll"], abs_roll)
+            if depth is not None and ro["min_depth"] is not None:
+                ro["min_depth"] = min(ro["min_depth"], depth)
+            if abs_roll > CAL_ROLLOVER_DEG:
+                ro["last_over"] = now
+            elif abs_roll < SURF_RIGHTED_ROLL_DEG:
+                ro.update(over_s=round(ro.get("last_over", ro["start"]) - ro["start"], 1),
+                          level_after_s=round(now - ro["start"], 1),
+                          depth_lost_m=(round(ro["depth0"] - ro["min_depth"], 2)
+                                        if ro["depth0"] is not None and ro["min_depth"] is not None else None))
+                ro["peak_roll"] = round(ro["peak_roll"], 1)
+                self.rollovers.append({k: v for k, v in ro.items() if k not in ("start", "last_over")})
+                self._ro = None
+
+    def _plan_locked(self, now, depth, abs_roll, mode, speed):
+        if depth is None:
+            return ("release", None)
+        if depth > min(CAL_HARD_LIMIT_M, self._dive_limit_m() + 1.0) and self.state == "card":
+            self.result["hard_limit"] = round(depth, 2)
+            self.state = "return"
+            self._note(f"depth limit {depth:.1f} m: returning")
+        if self.state == "card":
+            reserve = abs(depth - CAL_BASE_DEPTH_M) / CAL_CLIMB_RATE_MPS + CAL_RETURN_MARGIN_S
+            if self._deadline is not None and now >= self._deadline - reserve:
+                self.result.setdefault("ended", "budget")
+                if self.card == "ramp-dive":
+                    self.result.setdefault("dive_end", "budget")   # still diving: not the max
+                self.state = "return"
+                self._note("budget: returning")
+            elif self._phase_i >= len(self._phases):
+                self.result.setdefault("ended", "complete")
+                self.state = "return"
+            else:
+                return self._phase_locked(now, depth, abs_roll, mode, speed)
+        # base / return: hold the base depth in ALT_HOLD.
+        if self.state == "return" and abs(depth - CAL_BASE_DEPTH_M) <= CAL_DEPTH_TOL_M:
+            self.state = "base"
+            self._note("at base depth")
+        if self.state == "return" and depth - CAL_BASE_DEPTH_M > CAL_DEPTH_TOL_M and mode == MODE_ALT_HOLD:
+            return ("up", CAL_RETURN_UP_PWM)
+        return self._seek_locked(CAL_BASE_DEPTH_M, depth, mode)
+
+    def _dive_limit_m(self) -> float:
+        return min(CAL_DIVE_LIMIT_M, float((self.params or {}).get("limit", CAL_DIVE_LIMIT_M)))
+
+    def _next_phase_locked(self, now) -> None:
+        self._phase_i += 1
+        self._phase_since = now
+        self._stall_since = None
+
+    def _seek_locked(self, target, depth, mode):
+        if mode != MODE_ALT_HOLD:
+            return ("mode", MODE_ALT_HOLD)
+        err = target - depth                                  # + = go deeper
+        if abs(err) <= CAL_DEPTH_TOL_M:
+            return ("release", None)
+        return ("down", CAL_SEEK_DOWN_PWM) if err > 0 else ("up", CAL_SEEK_UP_PWM)
+
+    def _phase_locked(self, now, depth, abs_roll, mode, speed):
+        ph = self._phases[self._phase_i]
+        t = now - (now if self._phase_since is None else self._phase_since)
+        kind = ph["kind"]
+        if kind == "coast":
+            if abs_roll is not None and abs_roll > CAL_ROLLOVER_DEG:
+                # Auto-righting only acts from ALT_HOLD: hand back at once.
+                self.result["coast_rolled"] = True
+                self._next_phase_locked(now)
+                return ("mode", MODE_ALT_HOLD)
+            if t >= ph["dur"]:
+                self._next_phase_locked(now)
+                return ("mode", MODE_ALT_HOLD)
+            return ("mode", MODE_STABILIZE)
+        if mode != MODE_ALT_HOLD:
+            return ("mode", MODE_ALT_HOLD)
+        if kind == "seek":
+            cmd = self._seek_locked(ph["depth"], depth, mode)
+            if cmd[0] == "release" or t >= CAL_SEEK_TIMEOUT_S:
+                if t >= CAL_SEEK_TIMEOUT_S:
+                    self.result["seek_timeout"] = ph["depth"]
+                self._next_phase_locked(now)
+            return cmd
+        if kind == "hold":
+            if ph.get("dur") is not None and t >= ph["dur"]:
+                self._next_phase_locked(now)
+            return ("release", None)
+        if kind == "stick":
+            if t >= ph["dur"]:
+                self._next_phase_locked(now)
+                return ("release", None)
+            pwm = ph["pwm"]
+            return ("up" if pwm > Z_PWM_NEUTRAL else "down", pwm)
+        if kind == "ramp":
+            return self._ramp_locked(now, depth, speed)
+        return ("release", None)
+
+    def _ramp_locked(self, now, depth, speed):
+        """Ease the down stick in, watch the boat, stop where the dive stalls."""
+        slow = (self.mission_speed is not None and isinstance(speed, (int, float))
+                and speed < self.mission_speed - CAL_BOAT_SLOW_MPS)
+        if slow:
+            back = (Z_PWM_NEUTRAL - self._ramp_pwm) * CAL_RAMP_BACKOFF_FRAC
+            if back > 0 and not self.result.get("_backing"):
+                self._ramp_pwm = min(Z_PWM_NEUTRAL, self._ramp_pwm + back)
+                self.result["boat_slow_backoffs"] = self.result.get("boat_slow_backoffs", 0) + 1
+                self.result["_backing"] = True
+                self._note(f"boat slowed to {speed:.2f} m/s: easing the dive")
+        else:
+            self.result.pop("_backing", None)
+            self._ramp_pwm = max(CAL_RAMP_FLOOR_PWM, self._ramp_pwm - CAL_RAMP_US_PER_S * SURF_TICK_S)
+        rate = None
+        if len(self._depth_hist) >= 2 and self._depth_hist[-1][0] - self._depth_hist[0][0] >= 3.0:
+            (t0, z0), (t1, z1) = self._depth_hist[0], self._depth_hist[-1]
+            rate = (z1 - z0) / (t1 - t0)
+        floor_reached = self._ramp_pwm <= CAL_RAMP_FLOOR_PWM + 1e-6
+        stalled = rate is not None and rate < CAL_STALL_RATE_MPS and floor_reached
+        if stalled:
+            if self._stall_since is None:
+                self._stall_since = now
+        else:
+            self._stall_since = None
+        limit = self._dive_limit_m()
+        if depth >= limit or (self._stall_since is not None
+                              and now - self._stall_since >= CAL_STALL_S):
+            self.result["dive_max_m"] = round(depth, 2)
+            self.result["dive_end"] = "limit" if depth >= limit else "stalled"
+            self._note(f"dive ended at {depth:.2f} m ({self.result['dive_end']})")
+            self._next_phase_locked(now)
+            return ("release", None)
+        self.result["dive_max_m"] = round(max(depth, self.result.get("dive_max_m", 0.0)), 2)
+        return ("down", int(round(self._ramp_pwm))) if self._ramp_pwm < Z_PWM_NEUTRAL else ("release", None)
+
+    # -- outputs -----------------------------------------------------------
+    def _apply(self, cmd) -> None:
+        kind, arg = cmd
+        if kind == "mode":
+            now = time.monotonic()
+            if (self._mode_wanted != arg or self._mode_sent_at is None
+                    or now - self._mode_sent_at >= 1.0):
+                self._mode_wanted, self._mode_sent_at = arg, now
+                try:
+                    get_default_writer().set_mode(arg)
+                except Exception:
+                    logger.debug("Calibration mode request failed", exc_info=True)
+            _set_thrust_command(None, Z_PWM_NEUTRAL, source="calibration")
+            return
+        if kind == "release":
+            _set_thrust_command(None, Z_PWM_NEUTRAL, source="calibration")
+            with self._lock:
+                self._last_cmd = None
+            return
+        ok = _set_thrust_command(kind, arg, source="calibration")
+        with self._lock:
+            self._last_cmd = {"direction": kind, "pwm": arg} if ok else None
+            if not ok and _thrust_operator_holding():
+                # The operator has the stick: stand down until a new session.
+                self.state = "cancelled"
+                self._note("cancelled: operator input")
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> dict:
+        ph = (self._phases[self._phase_i] if self.state == "card" and self._phase_i < len(self._phases)
+              else None)
+        return {
+            "state": self.state, "card": self.card, "params": self.params, "leg": self.leg,
+            "phase_index": self._phase_i if self.card else None,
+            "phase": ph["kind"] if ph else None,
+            "budget_left_s": (round(self._deadline - time.monotonic(), 1)
+                              if self._deadline is not None and self.state in ("card", "paused") else None),
+            "ramp_pwm": round(self._ramp_pwm) if self.card == "ramp-dive" else None,
+            "command": self._last_cmd, "mission_speed": self.mission_speed,
+            "result": {k: v for k, v in self.result.items() if not k.startswith("_")},
+            "rollovers": list(self.rollovers[-10:]), "rollover_count": len(self.rollovers),
+            "last_event": self.last_event,
+            "last_event_at": self.last_event_at.isoformat() if self.last_event_at else None,
+        }
+
+    def _queue_bin_values(self, snap: dict) -> None:
+        """Mark the card and phase in the fish's own log (NVAL): on every
+        change and at 2 Hz, so post-processing can cut the segments."""
+        key = (snap["state"], snap["card"], snap["phase_index"], snap["rollover_count"])
+        self._bin_tick += 1
+        if key == self._bin_last and self._bin_tick % _SURF_LOG_DECIMATION:
+            return
+        self._bin_last = key
+        _surftrack.queue_named_values([
+            ("CAL_ST", CAL_STATE_CODES.get(snap["state"], -1)),
+            ("CAL_ID", CAL_CARD_CODES.get(snap["card"], -1)),
+            ("CAL_PH", snap["phase_index"] if snap["phase_index"] is not None else -1),
+            ("CAL_LEG", snap["leg"] if snap["leg"] is not None else -1),
+            ("CAL_RO", snap["rollover_count"]),
+        ])
+
+
+_calibration = CalibrationController()
 
 
 # --- UTC clock bridge: boat GPS -> fish autopilot --------------------
@@ -8958,6 +9447,58 @@ def vehicle_autoright():
     return jsonify({"success": True, **_autoright.snapshot()})
 
 
+@app.route('/vehicle/calibration', methods=['POST'])
+def vehicle_calibration():
+    """Autotune calibration cards.
+
+    ``{"session": true|false, "mission_speed": m/s}`` starts or ends a
+    session (holding the base depth between cards). ``{"card": name,
+    "params": {...}, "budget_s": s, "leg": n, "mission_speed": m/s}``
+    starts a card now (starting a session if none is on). Cards:
+    ``trim`` (params ``depth``), ``steps``, ``ramp-dive``, ``coast``,
+    ``coast+steps``.
+    """
+    data = request.get_json(silent=True) or {}
+    speed = data.get("mission_speed")
+    try:
+        speed = None if speed is None else float(speed)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "mission_speed must be a number"}), 400
+    if "session" in data and not data.get("card"):
+        if data["session"]:
+            _calibration.start_session(speed)
+        else:
+            _calibration.stop_session()
+        return jsonify({"success": True, **_calibration.snapshot()})
+    card = data.get("card")
+    if not card:
+        return jsonify({"success": False, "message": "give a card or session"}), 400
+    try:
+        budget = float(data.get("budget_s", 90.0))
+        if not 10.0 <= budget <= 600.0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "budget_s must be 10-600 s"}), 400
+    try:
+        snap = _calibration.start_card(card, data.get("params") or {}, budget,
+                                       leg=data.get("leg"), mission_speed=speed)
+    except ValueError as e:
+        return jsonify({"success": False, "message": str(e)}), 400
+    return jsonify({"success": True, **snap})
+
+
+@app.route('/vehicle/calibration/stop', methods=['POST'])
+def vehicle_calibration_stop():
+    """End the running card (the fish returns to the base depth); with
+    ``{"session": false}`` also end the session and release the stick."""
+    data = request.get_json(silent=True) or {}
+    if data.get("session") is False:
+        _calibration.stop_session()
+    else:
+        _calibration.stop_card()
+    return jsonify({"success": True, **_calibration.snapshot()})
+
+
 @app.route('/vehicle/surftrack', methods=['POST'])
 def vehicle_surftrack():
     """Enable, disable, or re-tune the towfish surf-track altitude hold.
@@ -9341,6 +9882,7 @@ def get_status():
             # Auto-righting: independent of SURF TRACK, plus the tether
             # twist count.
             "autoright": _autoright.snapshot(),
+            "calibration": _calibration.snapshot(),
             # UTC clock bridge: whether the fish's autopilot has been
             # given a real epoch yet, and what source is behind it.
             # Widget uses this to warn when logs will open with an

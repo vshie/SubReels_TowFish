@@ -110,6 +110,57 @@ SITL's physics frames are shorter than `sim.physics_dt`, so they set the step.
 from the max-depth runs and gives depth for any tether length, with C_n, salt-water and
 speed bands. `tests/test_physics.py` checks it against the lumped cable.
 
+## Autotune test day
+
+Fits the simulator's estimated values (drag, wing effectiveness, tether
+drag, CG height, buoyancy, the flight controller's pitch offset) to one
+deep-water day of scripted maneuvers. The boat runs a fixed mission; the
+fish flies one calibration card per transect; turns are held at 4 m.
+
+1. **Missions.** Draw the area in Cockpit as a survey polygon, save the
+   `.cmp`, then:
+
+   ```sh
+   python3 tools/autotune_missions.py --in area.cmp --out-dir Simulator/runs/autotune/missions
+   ```
+
+   Three `.cmp` files (0.8 / 1.0 / 1.2 m/s), `summary.json` and
+   `preview.html`. The six transects are offset 75, 50, 30, 15, 5 and 0 m
+   from the shore-side (eastern) edge, flown far side first. After loading
+   each in Cockpit, check the boat's `WP_SPEED`.
+2. **On the day.** Extension running, SURF TRACK off, auto-righting on,
+   tether length set to 20 m. For each mission, start the boat, then:
+
+   ```sh
+   python3 tools/autotune_supervisor.py --summary .../summary.json --speed 1.0 \
+       --fish <fish BlueOS ip> --boat <boat BlueOS ip> --log-dir autotune_live
+   ```
+
+   It starts the calibration session, starts each line's card through the
+   extension (`/vehicle/calibration`; the card runs on the fish), and
+   prints a `STATUS` line a second plus `EVENT` lines. `--dry-run` reads
+   and decides without sending anything. Cards: trim 4 m, steps,
+   ramp-dive (the stick is eased in to full down; a boat slowing by
+   0.1 m/s backs it off; it ends where the dive stalls, at 15 m, or when
+   its time runs out), coast + steps, trim 6 m, trim 4 m. A roll-over is not an abort:
+   auto-righting rights the fish and the card resumes if it has time.
+3. **Fit.** Download both vehicles' logs, then:
+
+   ```sh
+   python3 Simulator/analysis/autotune_fit.py --fish-log fish.BIN --boat-log boat.BIN \
+       --geometry spine --tether 20 --out Simulator/runs/autotune/fit
+   ```
+
+   It cuts the cards out of the fish log (`NVAL` `CAL_*` markers), replays
+   each card's logged wing commands and the boat's logged motion (heave
+   from its IMU) through the physics without SITL
+   (`towsim/servo_replay.py`), and fits by bounded least squares.
+   `analysis/autotune_selftest.py` checks that it recovers seeded errors.
+
+Rehearsal in the simulator: `python3 Simulator/analysis/sweep.py autotune`
+flies the three missions (`run.py --mission ... --autotune`) through the
+same scheduler code, plus a forced roll-over and a boat slowdown.
+
 ## How it fits together
 
 ```

@@ -14,7 +14,7 @@ import numpy as np
 
 from . import hydro
 from .cable import Cable
-from .frames import G, Config, quat_integrate, quat_to_dcm, step_to_body
+from .frames import G, Config, cross, quat_integrate, quat_to_dcm, step_to_body
 
 HULL_RADIUS = 0.056
 
@@ -203,19 +203,19 @@ class TowfishPhysics:
         fe, me = hydro.element_forces(self.elements, self.rho, self.v, self.w, water_body,
                                       self._wet_fraction(z_el))
         # Axial drag.
-        wa = (water_body - (self.v + np.cross(self.w, self.r_axial)))[0]
+        wa = (water_body - (self.v + cross(self.w, self.r_axial)))[0]
         z_ax = self.pos[2]
         fa = np.array([0.5 * self.rho * self.axial_cda * abs(wa) * wa, 0.0, 0.0]) \
             * float(self._wet_fraction(np.array([z_ax]))[0])
-        ma = np.cross(self.r_axial, fa)
+        ma = cross(self.r_axial, fa)
         # Gravity and buoyancy (buoyancy fades as the hull breaks surface).
         fg = Rt @ np.array([0.0, 0.0, self.mass * G])
         z_cb = self.pos[2] + (R @ self.r_cb)[2]
         sub = float(np.clip((z_cb + HULL_RADIUS) / (2 * HULL_RADIUS), 0.0, 1.0))
         fb = Rt @ np.array([0.0, 0.0, -self.rho * self.volume * G * sub])
-        mb = np.cross(self.r_cb, fb)
+        mb = cross(self.r_cb, fb)
         ft = Rt @ tow_force_ned
-        mt = np.cross(self.r_tow, ft)
+        mt = cross(self.r_tow, ft)
         F = fs + fe + fa + fg + fb + ft
         Mo = ms + me + ma + mb + mt
         return F, Mo
@@ -226,7 +226,7 @@ class TowfishPhysics:
         R = quat_to_dcm(self.q)
         self._update_bridle(R)
         tow_pos = self.pos + R @ self.r_tow
-        tow_vel = R @ (self.v + np.cross(self.w, self.r_tow))
+        tow_vel = R @ (self.v + cross(self.w, self.r_tow))
         tow_force = self.cable.step(dt, top_pos, top_vel, tow_pos, tow_vel, self.current)
         self.last_tow_force = tow_force
 
@@ -238,8 +238,8 @@ class TowfishPhysics:
             return
         F, Mo = self.forces(R, tow_force)
         # Rigid-body Coriolis (added-mass Coriolis not modelled).
-        rhs = np.concatenate([F - self.mass * np.cross(self.w, self.v),
-                              Mo - np.cross(self.w, self.J @ self.w)])
+        rhs = np.concatenate([F - self.mass * cross(self.w, self.v),
+                              Mo - cross(self.w, self.J @ self.w)])
         acc = self.Minv @ rhs
         vdot, wdot = acc[:3], acc[3:]
         self.v = self.v + vdot * dt
@@ -248,7 +248,7 @@ class TowfishPhysics:
         R = quat_to_dcm(self.q)
         self.pos = self.pos + R @ self.v * dt
         # Specific force at the CG for the IMU: inertial accel minus gravity.
-        inertial = vdot + np.cross(self.w, self.v)
+        inertial = vdot + cross(self.w, self.v)
         self.accel_body = inertial - R.T @ np.array([0.0, 0.0, G])
 
     def _step_inextensible(self, dt, top_pos, top_vel):
@@ -257,7 +257,7 @@ class TowfishPhysics:
         R = quat_to_dcm(self.q)
         self._update_bridle(R)
         tow_pos = self.pos + R @ self.r_tow
-        tow_vel = R @ (self.v + np.cross(self.w, self.r_tow))
+        tow_vel = R @ (self.v + cross(self.w, self.r_tow))
         drag_end = self.cable.predict(dt, top_pos, top_vel, tow_pos, tow_vel, self.current)
 
         dmax = self.servo_rate * dt
@@ -269,16 +269,16 @@ class TowfishPhysics:
             self.last_tow_force = imp / dt + drag_end
             return
         F, Mo = self.forces(R, drag_end)
-        rhs = np.concatenate([F - self.mass * np.cross(self.w, self.v),
-                              Mo - np.cross(self.w, self.J @ self.w)])
+        rhs = np.concatenate([F - self.mass * cross(self.w, self.v),
+                              Mo - cross(self.w, self.J @ self.w)])
         acc = self.Minv @ rhs
         v_pred = self.v + acc[:3] * dt
         w_pred = self.w + acc[3:] * dt
-        tow_vel_pred = R @ (v_pred + np.cross(w_pred, self.r_tow))
+        tow_vel_pred = R @ (v_pred + cross(w_pred, self.r_tow))
         K_ned = R @ self.K_tow_body @ R.T
         imp = self.cable.solve(dt, tow_vel_pred, K_ned)       # NED impulse on the fish
         ib = R.T @ imp
-        dgen = self.Minv @ np.concatenate([ib, np.cross(self.r_tow, ib)])
+        dgen = self.Minv @ np.concatenate([ib, cross(self.r_tow, ib)])
         v_new = v_pred + dgen[:3]
         w_new = w_pred + dgen[3:]
         vdot = (v_new - self.v) / dt
@@ -286,11 +286,11 @@ class TowfishPhysics:
         self.q = quat_integrate(self.q, self.w, dt)
         R = quat_to_dcm(self.q)
         self.pos = self.pos + R @ self.v * dt
-        inertial = vdot + np.cross(self.w, self.v)
+        inertial = vdot + cross(self.w, self.v)
         self.accel_body = inertial - R.T @ np.array([0.0, 0.0, G])
         self.last_tow_force = imp / dt + drag_end
         self.cable.advance(dt, self.pos + R @ self.r_tow,
-                           R @ (self.v + np.cross(self.w, self.r_tow)))
+                           R @ (self.v + cross(self.w, self.r_tow)))
 
     # -- jig (initial settle) ------------------------------------------
     def place(self, pos, q, vel_ned):

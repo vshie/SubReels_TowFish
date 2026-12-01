@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .frames import Config, step_to_body
+from .frames import cross as vcross
 
 GROUP_FIXED, GROUP_PORT, GROUP_STBD = 0, 1, 2
 
@@ -42,7 +43,7 @@ class Strips:
 
     @property
     def normal(self):
-        return -np.cross(self.chord, self.span)
+        return -vcross(self.chord, self.span)
 
 
 @dataclass
@@ -164,7 +165,7 @@ def strip_forces(strips: Strips, foil: Foil, rho: float, v: np.ndarray,
     `deflection` is per strip (rad, nose-up), `wet` the submerged fraction
     per strip (0 in air).
     """
-    w = water_body[None, :] - (v[None, :] + np.cross(omega[None, :], strips.pos))
+    w = water_body[None, :] - (v[None, :] + vcross(omega[None, :], strips.pos))
     ws = np.sum(w * strips.span, axis=1)
     w2 = w - ws[:, None] * strips.span
     sp2 = np.sum(w2 * w2, axis=1)
@@ -173,19 +174,19 @@ def strip_forces(strips: Strips, foil: Foil, rho: float, v: np.ndarray,
     wn = np.sum(w2 * strips.normal, axis=1)
     alpha = np.arctan2(wn, -wc) + deflection + strips.incidence
     cl, cd = foil.coeffs(alpha, strips.slope, strips.ar)
-    lift_dir = np.cross(w2, strips.span)
+    lift_dir = vcross(w2, strips.span)
     lift_dir /= (np.linalg.norm(lift_dir, axis=1)[:, None] + 1e-12)
     drag_dir = w2 / speed[:, None]
     q = 0.5 * rho * sp2 * strips.area * wet
     f = q[:, None] * (cl[:, None] * lift_dir + cd[:, None] * drag_dir)
-    m = np.cross(strips.pos, f)
+    m = vcross(strips.pos, f)
     return f.sum(axis=0), m.sum(axis=0), alpha
 
 
 def element_forces(el: Elements, rho: float, v: np.ndarray, omega: np.ndarray,
                    water_body: np.ndarray, wet: np.ndarray):
     """Cross-flow drag on slender elements (axial drag is lumped separately)."""
-    w = water_body[None, :] - (v[None, :] + np.cross(omega[None, :], el.pos))
+    w = water_body[None, :] - (v[None, :] + vcross(omega[None, :], el.pos))
     cross = w.copy()
     cross[:, 0] = 0.0
     mag = np.linalg.norm(cross, axis=1)
@@ -193,7 +194,7 @@ def element_forces(el: Elements, rho: float, v: np.ndarray, omega: np.ndarray,
     k = 0.5 * rho * el.cd * el.length * mag * wet
     f[:, 1] = k * el.width_v * cross[:, 1]
     f[:, 2] = k * el.width_h * cross[:, 2]
-    m = np.cross(el.pos, f)
+    m = vcross(el.pos, f)
     return f.sum(axis=0), m.sum(axis=0)
 
 
@@ -210,13 +211,13 @@ def added_mass_matrix(strips: Strips, el: Elements, rho: float,
     for i in range(len(strips.c)):
         n = strips.normal[i]
         ma = math.pi / 4 * rho * strips.c[i] ** 2 * strips.ds[i]
-        g = np.concatenate([n, np.cross(strips.pos[i], n)])
+        g = np.concatenate([n, vcross(strips.pos[i], n)])
         A += ma * np.outer(g, g)
     for i in range(len(el.length)):
         for d, width in ((np.array([0.0, 1.0, 0.0]), el.width_v[i]),
                          (np.array([0.0, 0.0, 1.0]), el.width_h[i])):
             ma = math.pi / 4 * rho * width ** 2 * el.length[i]
-            g = np.concatenate([d, np.cross(el.pos[i], d)])
+            g = np.concatenate([d, vcross(el.pos[i], d)])
             A += ma * np.outer(g, g)
     A[0, 0] += 0.1 * rho * housing_volume_m3
     return scale * A

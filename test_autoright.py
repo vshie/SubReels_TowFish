@@ -155,8 +155,8 @@ check("state manual", ctrl.state == "manual", f"got {ctrl.state}")
 
 print("\ntrigger: no boat data needed")
 ctrl = fresh()
-tick(ctrl, 300.0, roll=-150.0, depth=0.3)
-tick(ctrl, 300.0 + DWELL + 0.1, roll=-150.0, depth=0.3)
+tick(ctrl, 300.0, roll=-150.0, depth=2.0)
+tick(ctrl, 300.0 + DWELL + 0.1, roll=-150.0, depth=2.0)
 check("fires without a mission", WRITER.modes == [MAN], f"got {WRITER.modes}")
 
 print("\ntrigger: a 50 deg bank is left to the roll controller")
@@ -178,14 +178,14 @@ check("no rescue", not WRITER.modes and ctrl.state == "idle",
 print("\ntrigger: never from an operator-flown mode")
 ctrl = fresh()
 for k in range(20):
-    tick(ctrl, 500.0 + k, roll=150.0, depth=0.3, mode=MAN)
+    tick(ctrl, 500.0 + k, roll=150.0, depth=2.0, mode=MAN)
 check("no rescue while the operator is in MANUAL", not WRITER.modes)
 
 
 def start_rescue(t0=1000.0, roll=150.0):
     ctrl = fresh()
-    tick(ctrl, t0, roll=roll, depth=0.3)
-    tick(ctrl, t0 + DWELL + 0.1, roll=roll, depth=0.3)
+    tick(ctrl, t0, roll=roll, depth=2.0)
+    tick(ctrl, t0 + DWELL + 0.1, roll=roll, depth=2.0)
     assert ctrl.state == "manual", ctrl.state
     return ctrl, t0 + DWELL + 0.5
 
@@ -194,40 +194,40 @@ def start_rescue(t0=1000.0, roll=150.0):
 print("\ndrill: vertical stick from the setting, roll stick the short way")
 ctrl, t = start_rescue(roll=120.0)
 main.autoright_vertical_pwm = 1750
-calls = tick(ctrl, t, roll=120.0, depth=0.5, mode=MAN)
+calls = tick(ctrl, t, roll=120.0, depth=1.0, mode=MAN)
 check("vertical PWM from the setting",
       calls and calls[-1][1] == 1750, f"got {calls}")
 check("roll +120 -> RC2 low (roll left)",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL - 400, f"got {calls}")
-calls = tick(ctrl, t + 0.5, roll=-178.0, depth=0.5, mode=MAN)
+calls = tick(ctrl, t + 0.5, roll=-178.0, depth=1.0, mode=MAN)
 check("direction latched through the +-180 wrap (no chatter)",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL - 400, f"got {calls}")
-calls = tick(ctrl, t + 1.0, roll=40.0, depth=0.5, mode=MAN)
+calls = tick(ctrl, t + 1.0, roll=40.0, depth=1.0, mode=MAN)
 check("roll stick still pushing at 40 deg",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL - 400, f"got {calls}")
-calls = tick(ctrl, t + 1.5, roll=15.0, depth=0.5, mode=MAN)
+calls = tick(ctrl, t + 1.5, roll=15.0, depth=1.0, mode=MAN)
 check("roll stick centred under 20 deg, vertical kept",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL and calls[-1][1] == 1750,
       f"got {calls}")
 
 ctrl2, t2 = start_rescue(t0=1500.0, roll=-120.0)
 main.autoright_roll_frac = 0.5
-calls = tick(ctrl2, t2, roll=-120.0, depth=0.5, mode=MAN)
+calls = tick(ctrl2, t2, roll=-120.0, depth=1.0, mode=MAN)
 check("roll -120 -> RC2 high (roll right), half stick",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL + 200, f"got {calls}")
 main.autoright_roll_frac = 1.0
 
 print("\ndrill: optional wait for depth before the roll stick")
 ctrl3, t3 = start_rescue(t0=1600.0)
-main.autoright_roll_min_depth_m = 1.5
-calls = tick(ctrl3, t3, roll=170.0, depth=0.4, mode=MAN)
+main.autoright_roll_min_depth_m = 2.5
+calls = tick(ctrl3, t3, roll=170.0, depth=1.5, mode=MAN)
 check("roll stick held while shallower than the set depth",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL, f"got {calls}")
-calls = tick(ctrl3, t3 + 1.0, roll=170.0, depth=1.6, mode=MAN)
+calls = tick(ctrl3, t3 + 1.0, roll=170.0, depth=2.6, mode=MAN)
 check("roll stick once deep enough",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL - 400, f"got {calls}")
 ctrl3, t3 = start_rescue(t0=1700.0)
-calls = tick(ctrl3, t3 + main.AUTORIGHT_ROLL_WAIT_MAX_S, roll=170.0, depth=0.4,
+calls = tick(ctrl3, t3 + main.AUTORIGHT_ROLL_WAIT_MAX_S, roll=170.0, depth=1.5,
              mode=MAN)
 check("never waits longer than the cap",
       calls and calls[-1][3] == main.Z_PWM_NEUTRAL - 400, f"got {calls}")
@@ -235,8 +235,8 @@ main.autoright_roll_min_depth_m = 0.0
 
 print("\ndrill: upright 1 s -> RC2 centred, ALT_HOLD, descending")
 t += 2.0
-tick(ctrl, t, roll=5.0, depth=0.5, mode=MAN)
-calls = tick(ctrl, t + main.SURF_RIGHTED_HOLD_S + 0.1, roll=5.0, depth=0.5,
+tick(ctrl, t, roll=5.0, depth=1.0, mode=MAN)
+calls = tick(ctrl, t + main.SURF_RIGHTED_HOLD_S + 0.1, roll=5.0, depth=1.0,
              mode=MAN)
 check("descending", ctrl.state == "descending", f"got {ctrl.state}")
 check("ALT_HOLD requested", WRITER.modes[-1] == ALT, f"got {WRITER.modes}")
@@ -264,6 +264,28 @@ check("rescued -> idle", ctrl.state == "idle"
       f"state={ctrl.state}")
 check("release on the way out", calls and calls[-1][0] is None, f"got {calls}")
 
+print("\nsurface: STABILIZE at once, not the snap; descent starts part way")
+ctrl = fresh()
+tick(ctrl, 3000.0, roll=150.0, depth=0.2)
+calls = tick(ctrl, 3000.0 + DWELL + 0.1, roll=150.0, depth=0.2)
+check("rolled over at the surface -> STABILIZE", ctrl.state == "stabilize"
+      and WRITER.modes[-1] == STAB, f"state={ctrl.state} modes={WRITER.modes}")
+calls = tick(ctrl, 3001.0, roll=150.0, depth=0.2, mode=STAB)
+check("sticks released, no roll snap", calls and calls[-1][0] is None, f"got {calls}")
+tick(ctrl, 3003.0, roll=5.0, depth=0.1, mode=STAB)
+tick(ctrl, 3003.0 + main.SURF_RIGHTED_HOLD_S + 0.1, roll=5.0, depth=0.1, mode=STAB)
+check("upright -> descending", ctrl.state == "descending", f"got {ctrl.state}")
+check("descent starts at the surface fraction",
+      ctrl._descent_frac == main.AUTORIGHT_SURFACE_DESCENT_START_FRAC, f"got {ctrl._descent_frac}")
+
+ctrl, t = start_rescue(t0=3100.0)
+check("at depth -> the MANUAL snap", ctrl.state == "manual")
+calls = tick(ctrl, t, roll=150.0, depth=2.0, mode=MAN)
+check("snap drives the roll stick", calls and calls[-1][3] != main.Z_PWM_NEUTRAL, f"got {calls}")
+tick(ctrl, t + 0.5, roll=150.0, depth=0.3, mode=MAN)
+check("snap reaches the surface -> STABILIZE", ctrl.state == "stabilize"
+      and WRITER.modes[-1] == STAB, f"state={ctrl.state} modes={WRITER.modes}")
+
 # ---------------------------------------------------------------------------
 print("\nresume depth: fish depth when the boat reached the turn's first waypoint")
 ctrl = fresh()
@@ -275,7 +297,7 @@ check("captured at the first corner", ctrl._turn_entry_depth_m == 4.6,
 tick(ctrl, 2015.0, roll=150.0, depth=0.4, seq=8)
 tick(ctrl, 2018.0, roll=150.0, depth=0.4, seq=8)
 tick(ctrl, 2021.0, roll=150.0, depth=0.4, seq=8)
-check("rescue resumes to it", ctrl.state == "manual"
+check("rescue resumes to it", ctrl.state == "stabilize"   # rolled at the surface
       and ctrl._resume_depth_m == 4.6, f"state={ctrl.state} "
       f"resume={ctrl._resume_depth_m}")
 

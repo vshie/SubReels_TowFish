@@ -58,6 +58,26 @@ class Config:
         return rows
 
 
+def cross(a, b) -> np.ndarray:
+    """Cross product of 3-vectors (or rows of N x 3 arrays, broadcast).
+
+    np.cross spends most of its time reshaping, which made it half of a
+    physics step; this is the same result without that overhead.
+    """
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    if a.ndim == 1 and b.ndim == 1:
+        return np.array([a[1] * b[2] - a[2] * b[1],
+                         a[2] * b[0] - a[0] * b[2],
+                         a[0] * b[1] - a[1] * b[0]])
+    a, b = np.broadcast_arrays(a, b)
+    out = np.empty(a.shape)
+    out[..., 0] = a[..., 1] * b[..., 2] - a[..., 2] * b[..., 1]
+    out[..., 1] = a[..., 2] * b[..., 0] - a[..., 0] * b[..., 2]
+    out[..., 2] = a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+    return out
+
+
 def step_to_body(p_mm, cg_mm) -> np.ndarray:
     """STEP model point(s) (mm, [x_up, y_aft, z_stbd]) -> body FRD metres about the CG."""
     p = np.asarray(p_mm, dtype=float)

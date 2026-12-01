@@ -17,8 +17,11 @@ services:
       - "../../Log review:/logs:ro"
       # The extension's code, read-only, for --extension runs.
       - "../../app:/extension:ro"
+      # The autotune mission and supervisor tools, for --autotune runs.
+      - "../../tools:/tools:ro"
     environment:
       - TOWSIM_APP_DIR=/extension
+      - TOWSIM_TOOLS_DIR=/tools
     ports:
       - "5762:5762"
     # Not related to the BlueOS extension's docker-compose.yml at the repo root.

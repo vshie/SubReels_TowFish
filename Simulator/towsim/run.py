@@ -183,7 +183,8 @@ def terrain_cols(terrain, pos, top, ext):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--start", required=True, help="HH:MM[:SS] HST on 4 Nov, or boat log seconds")
-    ap.add_argument("--end", required=True)
+    ap.add_argument("--end", help="HH:MM[:SS] or boat log seconds; with --mission, defaults "
+                                     "to the mission's end")
     ap.add_argument("--pilot", choices=["replay", "none"], default="replay")
     ap.add_argument("--init-depth", type=float, default=3.0,
                     help="jig depth during warmup (scenario initial condition, m)")
@@ -222,6 +223,22 @@ def main(argv=None) -> int:
     ap.add_argument("--bottom-depth", type=float,
                     help="with --extension: a flat bottom at this depth instead of the logged "
                          "sounding")
+    ap.add_argument("--boat-log", type=Path, help="boat dataflash log (default: the 4 Nov log)")
+    ap.add_argument("--fish-log", type=Path, help="fish dataflash log (default: the 4 Nov log)")
+    ap.add_argument("--date", help="YYYY-MM-DD (HST) that HH:MM --start/--end refer to (default 2026-11-04)")
+    ap.add_argument("--boat-motion", action="store_true",
+                    help="move the tether's boat end with the boat's logged wave heave (its IMU)")
+    ap.add_argument("--mission", type=Path, metavar="CMP",
+                    help="boat track through this Cockpit mission's waypoints (an autotune "
+                         "mission from tools/autotune_missions.py, with its summary.json beside it)")
+    ap.add_argument("--mission-speed", type=float, default=1.0, help="with --mission: m/s")
+    ap.add_argument("--autotune", action="store_true",
+                    help="with --mission and --extension: run the autotune calibration session, "
+                         "cards started by tools/autotune_supervisor.CardScheduler")
+    ap.add_argument("--kick", action="append", default=[], metavar="T:DEG_S",
+                    help="add DEG_S of roll rate T seconds after --start (rehearse a roll-over)")
+    ap.add_argument("--slow", metavar="T0:T1:DV",
+                    help="with --mission: boat slows by DV m/s from T0 to T1 s after --start")
     ap.add_argument("--speed-wobble", type=float, default=0.0, metavar="STD",
                     help="with --straight: random boat speed changes of this standard "
                          "deviation (m/s), seeded; 4 Nov straight legs were ~0.05")
@@ -249,11 +266,20 @@ def main(argv=None) -> int:
         overrides[k] = json.loads(v) if v[:1] in "[{" else (float(v) if v.replace(".", "", 1).replace("-", "", 1).isdigit() else v)
     cfg = Config(overrides=overrides)
 
+    from towsim import boat_track as _bt, logs as _logs
+    if args.boat_log:
+        _logs.BOAT_BIN = args.boat_log.resolve()
+    if args.fish_log:
+        _logs.FISH_BIN = args.fish_log.resolve()
+    if args.date:
+        _bt.LOG_DATE = tuple(int(x) for x in args.date.split("-"))
     boat_off = utc_offset(load_boat())
     t_start = parse_time(args.start, boat_off)
-    t_end = parse_time(args.end, boat_off)
+    t_end = parse_time(args.end, boat_off) if args.end else None
+    if t_end is None and not args.mission:
+        raise SystemExit("--end is required without --mission")
     t0 = t_start - args.warmup  # boat time at sim time 0
-    track = load_track(t_start, float(cfg["cable.boat_attach_height"]))
+    track = load_track(t_start, float(cfg["cable.boat_attach_height"]), motion=args.boat_motion)
     if args.spacing:
         from analysis.compare import boat_turns
         from towsim.boat_track import synthetic_turn_track
@@ -265,6 +291,24 @@ def main(argv=None) -> int:
                                      1.0 if dh > 0 else -1.0, args.spacing,
                                      turn_speed=args.turn_speed,
                                      turn_speed_hold_s=args.turn_speed_hold)
+    mission_lines = None
+    if args.mission:
+        from towsim.boat_track import track_from_waypoints
+        sys.path.insert(0, os.environ.get("TOWSIM_TOOLS_DIR", str(ROOT.parent / "tools")))
+        from autotune_supervisor import load_lines
+        mission_lines = load_lines(args.mission.parent / "summary.json")
+        pts = [p for line in mission_lines for p in line]
+        slow = None
+        if args.slow:
+            a, b, dv = (float(x) for x in args.slow.split(":"))
+            slow = (t_start + a, t_start + b, dv)
+        # Run-in long enough that the boat is still short of the first line
+        # when the fish is released, plus 60 m for it to settle.
+        run_in = (args.warmup + 5) * args.mission_speed + 60.0
+        track = track_from_waypoints(track, t_start - args.warmup - 5, pts, args.mission_speed,
+                                     run_in_m=run_in, slow=slow)
+        if t_end is None:
+            t_end = float(track.t[-1]) - 1.0
     if args.straight:
         from towsim.boat_track import synthetic_straight_track
         track = synthetic_straight_track(track, t_start - args.warmup - 5, args.straight,
@@ -378,8 +422,20 @@ def main(argv=None) -> int:
                  "layback_m", "sitl_mode", "armed", "rc3", "jig", "surf", "rc2", "ar_twist",
                  "est_n", "est_e", "est_unc",
                  "bottom_fish", "alt_true", "sonar_depth", "sonar_q", "surf_target", "surf_raw",
-                 "s_fish", "s_boat", "alt_pos", "alt_pos_src", "alt_delay"])
+                 "s_fish", "s_boat", "alt_pos", "alt_pos_src", "alt_delay",
+                 "cal_state", "cal_card", "cal_phase"])
 
+    scheduler = None
+    cal_log = None
+    next_sched = 0.0
+    if args.autotune:
+        if not (mission_lines and ext is not None):
+            raise SystemExit("--autotune needs --mission and --extension")
+        from autotune_supervisor import CardScheduler
+        scheduler = CardScheduler(mission_lines, args.mission_speed)
+        cal_log = (run_dir / "autotune_events.jsonl").open("w")
+    kicks = [{"t": float(a), "rate": float(b), "done": False}
+             for a, b in (k.split(":") for k in args.kick)]
     t_sim = 0.0
     next_truth = 0.0
     next_rc = 0.0
@@ -454,6 +510,25 @@ def main(argv=None) -> int:
                         mode_idx += 1
                 if ext is not None and t_boat > t_start:
                     ext.step(t_sim, t_boat, pwm)
+                    if scheduler is not None:
+                        if "cal_session" not in events_done:
+                            ext.cal.start_session(args.mission_speed, thread=False)
+                            events_done.add("cal_session")
+                            cal_log.write(json.dumps({"t": round(t_boat - t_start, 1), "session": True}) + "\n")
+                        if t_sim >= next_sched:
+                            next_sched = t_sim + 0.5
+                            est = ext.main._towfish_position.estimate()
+                            if est is not None:
+                                for act in scheduler.update(est[3]["lat"], est[3]["lon"]):
+                                    if "card" in act:
+                                        ext.cal.start_card(act["card"], act["params"], act["budget_s"],
+                                                           leg=act["leg"], mission_speed=args.mission_speed)
+                                    cal_log.write(json.dumps({"t": round(t_boat - t_start, 1), **act}) + "\n")
+                                    cal_log.flush()
+                for k in kicks:
+                    if not k["done"] and t_boat >= t_start + k["t"]:
+                        phys.w[0] += math.radians(k["rate"])
+                        k["done"] = True
                     if ext.rc3 != rc_now or ext.rc2 != rc2_now:
                         next_rc = t_sim  # send a changed command at once
                 if t_sim >= next_rc:
@@ -488,7 +563,8 @@ def main(argv=None) -> int:
                              rc2_now if rc2_now is not None else "",
                              f"{ext.twist():.3f}" if ext is not None else "",
                              *(ext.position_estimate() if ext is not None else ("", "", "")),
-                             *terrain_cols(terrain, phys.pos, top, ext)])
+                             *terrain_cols(terrain, phys.pos, top, ext),
+                             *(ext.calibration() if ext is not None else ("", "", ""))])
             if time.time() - last_print > 10:
                 last_print = time.time()
                 r, p, _ = (math.degrees(a) for a in euler_from_quat(phys.q))
@@ -500,6 +576,8 @@ def main(argv=None) -> int:
                 break
     finally:
         truth_f.close()
+        if cal_log:
+            cal_log.close()
         if cable_f:
             cable_f.close()
         if bridge is not None:

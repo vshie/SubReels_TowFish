@@ -199,8 +199,10 @@ class ExtensionBridge:
             setattr(main, name, value)
         self.ctrl = main.SurfTrackController()
         self.ar = main.AutoRightController()
+        # The autotune calibration cards; off unless a session is started.
+        self.cal = main.CalibrationController()
         # The controllers reach each other through the module singletons.
-        main._surftrack, main._autoright = self.ctrl, self.ar
+        main._surftrack, main._autoright, main._calibration = self.ctrl, self.ar, self.cal
         # Enabled without threads: we tick them on the sim clock.
         self.ctrl.state = "tracking" if surftrack else "disabled"
         self.ar.state = "idle" if main.autoright_enabled else "disabled"
@@ -216,7 +218,9 @@ class ExtensionBridge:
                 if self.rc2 is not None:
                     self.rc2 = 1500
             return True
-        if source == "surftrack" and self._rc_owner in ("autoright", "launch_guard"):
+        if source in ("surftrack", "calibration") and self._rc_owner in ("autoright", "launch_guard"):
+            return False
+        if source == "surftrack" and self._rc_owner == "calibration":
             return False
         if source == "launch_guard":
             if self.ar.is_active():
@@ -285,6 +289,8 @@ class ExtensionBridge:
         self.servo = {f"servo{i + 1}_raw": int(v) for i, v in enumerate(pwm[:16])}
         if self.ar.state != "disabled":
             self.ar._tick()
+        if self.cal.state not in ("off", "cancelled"):
+            self.cal._tick()
         if self.ctrl.state != "disabled":
             self.ctrl._tick()
         # The shore-launch guard ships running: full up in any armed MANUAL
@@ -334,6 +340,11 @@ class ExtensionBridge:
         if a.get("state") == "waiting":
             parts.append("ar_waiting")
         return "/".join(parts)
+
+    def calibration(self):
+        """truth.csv cal_state, cal_card, cal_phase."""
+        c = self.cal.snapshot()
+        return (c["state"], c["card"] or "", c["phase"] or "")
 
     def twist(self) -> float:
         return float(self.main.tether_twist_turns)
