@@ -102,8 +102,8 @@ wings:
   port_sign:      {value: -1.0, status: log-inferred, source: "SERVO5 PWM down -> port nose-up -> more lift"}
   stbd_servo:     {value: 6, status: log-inferred, source: "analysis/servo_map.py; owner to confirm (open item 4)"}
   stbd_sign:      {value: 1.0, status: log-inferred, source: "SERVO6 PWM up -> stbd nose-up -> more lift"}
-  deflection_per_us: {value: 0.09, units: deg/us, status: ASSUMED, bounds: [0.04, 0.15],
-                   source: "servo deflection range unknown (open item 4); 0.09 deg/us = +/-45 deg at +/-500 us"}
+  deflection_per_us: {value: 0.09, units: deg/us, status: measured, bounds: [0.04, 0.15],
+                   source: "owner bench 2 Dec 2026: port 0.0904, stbd 0.0896 deg/us, level at 1497 us, linear to +/-34 deg (5 points per wing, rms 1-2 deg)"}
   deflection_limit: {value: 45.0, units: deg, status: ASSUMED, bounds: [20.0, 60.0], source: "open item 4"}
   servo_rate:     {value: 300.0, units: deg/s, status: ASSUMED, bounds: [150.0, 600.0],
                    source: "typical submersible servo, ~0.2 s/60 deg"}

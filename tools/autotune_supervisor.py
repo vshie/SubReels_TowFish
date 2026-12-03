@@ -142,12 +142,32 @@ def _post_json(url, body, timeout=2.0):
         return {"success": False, "message": str(e)}
 
 
-class FieldLink:
-    """Telemetry from both vehicles' BlueOS, commands to the fish's extension."""
+def detect_sysid(host, mavtypes):
+    """The MAVLink system id of the ArduPilot autopilot of one of
+    `mavtypes` that this host's mavlink2rest sees. Each BlueOS also hears
+    other systems (its GCS links, and over the tether the other vehicle),
+    and boats are not always system 1, so match on the vehicle type."""
+    vehicles = _get_json(f"http://{host}/mavlink2rest/mavlink/vehicles", timeout=3.0)
+    for sysid in sorted(vehicles or {}, key=lambda k: int(k) if str(k).isdigit() else 999):
+        hb = _get_json(f"http://{host}/mavlink2rest/mavlink/vehicles/{sysid}/components/1/messages/HEARTBEAT")
+        m = (hb or {}).get("message") if isinstance(hb, dict) else None
+        if (m and (m.get("autopilot") or {}).get("type") == "MAV_AUTOPILOT_ARDUPILOTMEGA"
+                and (m.get("mavtype") or {}).get("type") in mavtypes):
+            return int(sysid)
+    return None
 
-    def __init__(self, fish_host, boat_host, ext_port=EXT_PORT, fish_sys=1, boat_sys=1):
+
+class FieldLink:
+    """Telemetry from both vehicles' BlueOS, commands to the fish's extension.
+    System ids left as None are detected from each host."""
+
+    def __init__(self, fish_host, boat_host, ext_port=EXT_PORT, fish_sys=None, boat_sys=None):
         self.fish_host, self.boat_host = fish_host, boat_host
         self.ext = f"http://{fish_host}:{ext_port}"
+        if fish_sys is None:
+            fish_sys = detect_sysid(fish_host, ("MAV_TYPE_SUBMARINE",)) or 1
+        if boat_sys is None:
+            boat_sys = detect_sysid(boat_host, ("MAV_TYPE_SURFACE_BOAT", "MAV_TYPE_GROUND_ROVER")) or 1
         self.fish_sys, self.boat_sys = fish_sys, boat_sys
 
     def _m2r(self, host, sysid, msg):
@@ -268,11 +288,15 @@ def main(argv=None) -> int:
     ap.add_argument("--fish", required=True, help="fish BlueOS host/IP")
     ap.add_argument("--boat", required=True, help="boat BlueOS host/IP")
     ap.add_argument("--ext-port", type=int, default=EXT_PORT)
+    # Detected from each host's mavlink2rest unless given.
+    ap.add_argument("--fish-sys", type=int, help="fish MAVLink system id (default: detect)")
+    ap.add_argument("--boat-sys", type=int, help="boat MAVLink system id (default: detect)")
     ap.add_argument("--log-dir", type=Path, default=Path("autotune_live"))
     ap.add_argument("--dry-run", action="store_true", help="read and decide, send nothing")
     ap.add_argument("--max-s", type=float, help="stop after this many seconds")
     args = ap.parse_args(argv)
-    link = FieldLink(args.fish, args.boat, args.ext_port)
+    link = FieldLink(args.fish, args.boat, args.ext_port, fish_sys=args.fish_sys, boat_sys=args.boat_sys)
+    print(f"fish {args.fish}: MAVLink system {link.fish_sys}; boat {args.boat}: system {link.boat_sys}", flush=True)
     supervise(link, load_lines(args.summary), args.speed, args.log_dir, args.dry_run, max_s=args.max_s)
     return 0
 

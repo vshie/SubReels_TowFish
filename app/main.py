@@ -911,7 +911,7 @@ PARAM_SPECS = [
                 "the same depth correction.",
     },
     {
-        "name": "PSC_JERK_D",
+        "name": "PSC_D_JERK",
         "vehicle": "towfish",
         "default": 5.0,
         "unit": "m/s/s/s",
@@ -990,7 +990,7 @@ PARAM_AS_FLOWN = {
     "PSC_D_POS_P": 3.0,
     "PSC_D_VEL_P": 8.0,
     "PSC_D_ACC_P": 0.05,
-    "PSC_JERK_D": 50.0,
+    "PSC_D_JERK": 50.0,
     "ATC_RAT_RLL_IMAX": 0.444,
     "ATC_RATE_R_MAX": 0.0,
     "ATC_RATE_P_MAX": 0.0,

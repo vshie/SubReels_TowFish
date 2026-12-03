@@ -10,7 +10,7 @@ used afterwards to judge it.
 
 Field logs:
     python3 analysis/autotune_fit.py --fish-log fish.BIN --boat-log boat.BIN \
-        --geometry spine --tether 20 --out runs/autotune/fit
+        --geometry asbuilt --tether 20 --out runs/autotune/fit
 A simulator rehearsal (fish = its SITL log, boat = its mission):
     python3 analysis/autotune_fit.py --rehearsal runs/sw_AT_v1p0 --out ...
 """
@@ -36,13 +36,20 @@ from towsim.servo_replay import Servos, replay  # noqa: E402
 #  controller's mounting/level offset).
 PARAMS = [
     ("body.axial_cda", "scale", 1.0, 0.5, 2.0),
-    ("wings.deflection_per_us", "scale", 1.0, 0.5, 1.6),
+    # Bench, 2 Dec: 0.090 deg/us on both wings, so only a small trim.
+    ("wings.deflection_per_us", "scale", 1.0, 0.9, 1.1),
     ("foil.stall_alpha", "set", 12.0, 9.0, 16.0),
     ("cable.cd_normal", "set", 1.2, 1.0, 1.8),
     ("buoyancy.extra_volume", "set", 0.0, -150.0, 150.0),
+    # CG height. Open-loop servo replay cannot go much higher: the replayed
+    # wings do not correct roll, so a model CG above its CB rolls over and
+    # the fit has nothing smooth to follow. (The 2 Dec hang test read 50 mm
+    # above the housing axis, the components about -10 mm; settling that
+    # needs a re-test, or a replay that holds roll, or the closed-loop pass.)
     ("cg.x_mm", "add", 0.0, -15.0, 15.0),
     ("added_mass.scale", "set", 1.0, 0.6, 1.5),
-    ("pitch_offset_deg", "obs", 0.0, -8.0, 8.0),
+    # Accelerometers calibrated level on 2 Dec (it read -5.2 deg before).
+    ("pitch_offset_deg", "obs", 0.0, -2.0, 2.0),
 ]
 SIGMA = {"depth": 0.05, "pitch": 0.5, "roll": 1.5}     # m, deg, deg per sample
 SAMPLE_HZ = 2.0
@@ -258,9 +265,9 @@ def base_config(geometry: str, tether: float, link_m: float = 2.0):
     # and run ~14x faster, which is what makes the fit affordable.
     ov = {"cable.length": float(tether), "cable.segments": max(4, int(round(tether / link_m))),
           "cable.model": "inextensible"}
-    if geometry == "spine":
+    if geometry in ("spine", "asbuilt"):
         import analysis.sweep as sw
-        sets, _ = sw._compact_sets("spine", arm=668, k=1.0)
+        sets, _ = sw._asbuilt_sets(sw.ASBUILT_3DEC) if geometry == "asbuilt" else sw._compact_sets("spine", arm=668, k=1.0)
         for i in range(0, len(sets), 2):
             k, v = sets[i + 1].split("=", 1)
             try:
@@ -281,7 +288,7 @@ def main(argv=None) -> int:
     ap.add_argument("--rehearsal", type=Path, help="a simulator autotune run directory")
     ap.add_argument("--fish-log", type=Path)
     ap.add_argument("--boat-log", type=Path)
-    ap.add_argument("--geometry", choices=["spine", "default"], default="spine")
+    ap.add_argument("--geometry", choices=["asbuilt", "spine", "default"], default="asbuilt")
     ap.add_argument("--tether", type=float, default=20.0)
     ap.add_argument("--free", nargs="*", help="parameter names to fit (default: all)")
     ap.add_argument("--max-seg-s", type=float, default=40.0)

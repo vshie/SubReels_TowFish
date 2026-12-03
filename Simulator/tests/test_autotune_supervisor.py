@@ -76,6 +76,13 @@ class Fake(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        if self.path.endswith("/mavlink2rest/mavlink/vehicles"):        # what one BlueOS hears
+            return self._send({"250": {}, "1": {}, "7": {}, "255": {}})
+        if "/messages/HEARTBEAT" in self.path:
+            sysid = self.path.split("/vehicles/")[1].split("/")[0]
+            kind = {"1": "MAV_TYPE_SUBMARINE", "7": "MAV_TYPE_SURFACE_BOAT"}.get(sysid, "MAV_TYPE_GCS")
+            ap = "MAV_AUTOPILOT_ARDUPILOTMEGA" if sysid in ("1", "7") else "MAV_AUTOPILOT_INVALID"
+            return self._send({"message": {"autopilot": {"type": ap}, "mavtype": {"type": kind}}})
         n, e = state["fish"]
         lat, lon = fr.latlon(n, e)
         if self.path.endswith("/ATTITUDE"):
@@ -111,7 +118,11 @@ def mover():
 
 
 threading.Thread(target=mover, daemon=True).start()
-link = sup.FieldLink("127.0.0.1", "127.0.0.1", ext_port=port)
+host = f"127.0.0.1:{port}"
+check("boat's system id found by type (7, not 1 or a GCS)",
+      sup.detect_sysid(host, ("MAV_TYPE_SURFACE_BOAT", "MAV_TYPE_GROUND_ROVER")) == 7)
+check("fish's system id found by type", sup.detect_sysid(host, ("MAV_TYPE_SUBMARINE",)) == 1)
+link = sup.FieldLink("127.0.0.1", "127.0.0.1", ext_port=port, fish_sys=1, boat_sys=1)
 link._m2r = (lambda host, sysid, msg, _orig=link._m2r:
              sup._get_json(f"http://127.0.0.1:{port}/mavlink2rest/mavlink/vehicles/1/components/1/messages/{msg}")
              .get("message"))

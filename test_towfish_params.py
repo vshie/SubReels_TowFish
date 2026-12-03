@@ -244,9 +244,9 @@ check("under-min target is clamped to the spec min",
 clamped = main._sanitize_param_targets({"NOT_A_PARAM": 1.0})
 check("unknown name is dropped", "NOT_A_PARAM" not in clamped)
 
-clamped = main._sanitize_param_targets({"PSC_JERK_D": "not a number"})
+clamped = main._sanitize_param_targets({"PSC_D_JERK": "not a number"})
 check("non-numeric falls back to the shipped default",
-      clamped["PSC_JERK_D"] == main.PARAM_SPECS_BY_NAME["PSC_JERK_D"]["default"])
+      clamped["PSC_D_JERK"] == main.PARAM_SPECS_BY_NAME["PSC_D_JERK"]["default"])
 
 check("garbage input yields the full default map",
       main._sanitize_param_targets(None) == main.DEFAULT_PARAM_TARGETS)

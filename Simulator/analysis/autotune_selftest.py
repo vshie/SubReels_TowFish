@@ -2,7 +2,8 @@
 """Self-test of the autotune fitter: can it recover known model errors?
 
 Synthetic "logs" come from the servo replay itself with deliberately wrong
-values (drag x1.3, wing effectiveness x0.85, a +3 deg pitch offset), on a
+values (drag x1.3, wing effectiveness x0.95, a +1 deg pitch offset; inside the
+as-built bounds), on a
 straight 1 m/s tow with step-like wing commands; the fit starts from the
 nominal values and must land within its own stated uncertainty (or 5 %).
 
@@ -23,7 +24,11 @@ from towsim.boat_track import load_track, parse_time, synthetic_straight_track  
 from towsim.logs import load_boat, utc_offset  # noqa: E402
 from towsim.servo_replay import Servos, replay  # noqa: E402
 
-TRUTH = {"body.axial_cda": 1.3, "wings.deflection_per_us": 0.85, "pitch_offset_deg": 3.0}
+HOLD_US = 55.0
+TRUTH = {"body.axial_cda": 1.3, "wings.deflection_per_us": 0.95, "pitch_offset_deg": 1.0}
+# Not here: the CG height. Open-loop replay does not recover it (2 Dec: a
+# seeded +5 mm fitted as -13 mm; with the pitch offset free the two trade
+# off). It needs a replay that holds roll, or the closed-loop pass.
 
 
 def main() -> int:
@@ -31,11 +36,14 @@ def main() -> int:
     ts = parse_time("10:31:30", off)
     track = synthetic_straight_track(load_track(ts, 0.1), ts - 10, 1.0)
     t = np.arange(ts - 10, ts + 400, 0.1)
-    coll = np.zeros_like(t)                            # wing collective, us (+ = down)
-    for a, b, c in ((60, 75, 120), (90, 105, -120), (200, 215, 160), (240, 255, -160)):
-        coll[(t >= ts + a) & (t < ts + b)] = c
+    # Held near 4 m, as the autopilot's collective holds the real fish (the
+    # as-built fish left hands-off rises and porpoises at the surface, which
+    # no logged card does), with steps on top.
+    coll = np.full_like(t, HOLD_US)                    # wing collective, us (+ = down)
+    for a, b, c in ((60, 75, 60), (90, 105, -60), (200, 215, 80), (240, 255, -80)):
+        coll[(t >= ts + a) & (t < ts + b)] += c
     servos = Servos(t, 1500 + coll, 1500 - coll)
-    base_ov, base_cfg = af.base_config("spine", 20.0)
+    base_ov, base_cfg = af.base_config("asbuilt", 20.0)
     names = [p[0] for p in af.PARAMS]
     x_true = np.array([p[2] for p in af.PARAMS], dtype=float)
     for k, v in TRUTH.items():

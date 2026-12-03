@@ -1476,6 +1476,132 @@ def _compact_sets(layout="spine", arm=668.0, k=1.0, hoop_y=-40.0):
     return out, geo
 
 
+# -- the 1 m spine as built: owner's bench sheet, 2 Dec ---------------------
+# Lengths along the fish are from the spine's front tip; the model's y
+# frame has the dome tip at -85.3 (housing element), so the spine tip is
+# 25.4 mm ahead of it. Heights are above the housing axis (model x = 0).
+ASBUILT = {
+    "spine_front_y": -85.3 - 25.4,
+    "tube_hi_x": 115.21, "tube_lo_x": 115.21 - 50.0,     # 50 mm centre spacing
+    "mass_kg": 3.120715,                                 # rigged, no tether
+    "volume_cm3": 816.466 - 594.206 + 3120.715,          # fresh-water weighing: +222 g net
+    # Balance point: 222.25 mm behind the spine tip, and 203 mm behind the
+    # dome tip (= 228.4 from the spine tip); the mean of the two.
+    "cg_y": -85.3 - 25.4 + (222.25 + 25.4 + 203.0) / 2,
+    "wing_pivot_y": -85.3 - 25.4 + 152.4,
+    "ballast_y": -85.3 - 25.4 + 98.425,                  # 200 g, long-ways under the dome
+    "ballast_x": -66.0,                                  # under the dome: height not measured
+    # Soft shackle around the upper tube, at its corner with the front clamp.
+    "tow": [115.21 + SPINE_OD / 2, -85.3 - 25.4 + 10.0],
+    # Upright V, 74 deg between panels, root 4 mm below the upper tube.
+    "tail_root_x": 115.21 - 4.0, "tail_y_le": -85.3 - 25.4 + 977.9,
+    "tail_span": 124.0, "tail_chord": 88.9, "tail_angle": 53.0,
+}
+# Modified 3 Dec (owner): a second 200 g weight stacked under the first, and
+# two 47 g-net buoyancy tubes (35 x 88 mm hollow ABS) end to end in the gap
+# between the spine tubes, the aft one against the tail root. Now 3483 g in
+# air; floats nearly level in fresh water, dome under, a few degrees nose up
+# at most. The weight's height and the mounts' masses are estimates: the
+# 3483 g leaves 87 g unaccounted, split between the two new mounts.
+ASBUILT_3DEC = {
+    "mass_kg": 3.483,
+    "ballast2": {"mass_kg": 0.200, "x": -86.0, "volume_cm3": 200 / 11.34},    # lead, stacked ~20 mm lower
+    "tubes": [{"y": -85.3 - 25.4 + 977.9 - 88.0 * (i + 0.5), "x": 115.21 - 25.0,
+               "mass_kg": 0.0377, "volume_cm3": 84.7} for i in range(2)],
+}
+
+
+def _asbuilt_sets(mods=None):
+    """The spine as measured. Unweighed parts (tail, clamp, couplers) keep
+    their estimates; the housing's mass and station are solved so the total
+    mass and the balance point match the bench; the extra displaced volume
+    (connectors etc.) sits at the housing's centre. CG height is NOT
+    measured-in: it comes from the components (see the note in the report)."""
+    from towsim.frames import Config
+    a = ASBUILT
+    cfg = Config()
+    # Same starting point as every spine study (housing height from the
+    # channel-era balance, ballast under the dome), then the measured moves.
+    sets, _ = _ballast_sets("under_front")
+    comps = [c for c in json.loads(sets[1].split("=", 1)[1]) if c["name"] not in ("bar", "tail_fin")]
+    elems = [dict(e) for e in cfg["body.elements"] if e["name"] != "bar"]
+    vol0, cb0 = float(cfg["buoyancy.volume"]), list(cfg["buoyancy.cb"])
+    # The wings' servo axis is 152.4 mm behind the spine tip; the model had
+    # it at the root quarter chord (29.4).
+    dy_wing = a["wing_pivot_y"] - float(cfg["wings.pivot_y"])
+    for c in comps:
+        if c["name"].startswith("wing_"):
+            c["pos"] = [c["pos"][0], round(c["pos"][1] + dy_wing, 2), c["pos"][2]]
+        if c["name"] == "ballast":
+            c["pos"] = [a["ballast_x"], round(a["ballast_y"], 2), 0.0]
+    parts = [(-CHANNEL_CM3, [SPINE_LO_X, 130.0]), (-0.0444 * 1000 / PETG_G_CM3, [14.1, 721.5])]
+    front = a["spine_front_y"]
+    end = front + SPINE_LEN
+    mid = (front + end) / 2
+    for name, x in (("spine_lo", a["tube_lo_x"]), ("spine_hi", a["tube_hi_x"])):
+        comps.append({"name": name, "mass": SPINE_TUBE_KG, "pos": [x, mid, 0.0], "shape": "rod_y", "length": SPINE_LEN})
+        elems.append({"name": name, "x": x, "z": 0.0, "y0": front, "y1": end, "width_h": SPINE_OD,
+                      "width_v": SPINE_OD, "cd_cross": 1.2, "segments": 8})
+        parts.append((SPINE_TUBE_CM3, [x, mid]))
+    chord, span, y_le = a["tail_chord"], a["tail_span"], a["tail_y_le"]
+    xm = (a["tube_hi_x"] + a["tube_lo_x"]) / 2
+    for i, y in enumerate([front + 12.0, 30.0, (30.0 + y_le) / 2, y_le + chord / 2]):
+        comps.append({"name": f"coupler{i}", "mass": COUPLER_KG, "pos": [xm, round(y, 2), 0.0], "shape": "point"})
+        elems.append({"name": f"coupler{i}", "x": xm, "z": 0.0, "y0": y - 7.5, "y1": y + 7.5,
+                      "width_h": 10.0, "width_v": 62.0, "cd_cross": 1.2, "segments": 1})
+        parts.append((COUPLER_CM3, [xm, y]))
+    ar = round(2 * span / chord, 2)
+    panels = [{"root_x": a["tail_root_x"], "root_z": 0.0, "angle_deg": ang, "span": span, "ar": ar}
+              for ang in (a["tail_angle"], -(180.0 + a["tail_angle"]))]
+    vol_tail = 2 * span * chord / 100.0 * TAIL_SOLID_MM / 10.0
+    cx = a["tail_root_x"] + 0.5 * span * math.sin(math.radians(a["tail_angle"]))
+    comps.append({"name": "tail_fin", "mass": round(vol_tail * PETG_G_CM3 / 1000, 4),
+                  "pos": [round(cx, 2), round(y_le + chord / 2, 2), 0.0], "shape": "point"})
+    parts.append((vol_tail, [cx, y_le + chord / 2]))
+    # Housing: whatever mass and station make the bench's total and balance.
+    h = next(c for c in comps if c["name"] == "housing")
+    others = [c for c in comps if c is not h]
+    h["mass"] = round(a["mass_kg"] - sum(c["mass"] for c in others), 4)
+    h["pos"] = [h["pos"][0], round((a["mass_kg"] * a["cg_y"] - sum(c["mass"] * c["pos"][1] for c in others))
+                                   / h["mass"], 2), 0.0]
+    vol_parts = vol0 + sum(v for v, _ in parts)
+    parts.append((a["volume_cm3"] - vol_parts, [0.0, (-85.3 + 182.0) / 2]))
+    if mods:
+        b = mods["ballast2"]
+        comps.append({"name": "ballast2", "mass": b["mass_kg"], "pos": [b["x"], round(a["ballast_y"], 2), 0.0],
+                      "shape": "point"})
+        parts.append((b["volume_cm3"], [b["x"], a["ballast_y"]]))
+        for i, t in enumerate(mods["tubes"]):
+            comps.append({"name": f"float{i}", "mass": t["mass_kg"], "pos": [t["x"], round(t["y"], 2), 0.0],
+                          "shape": "point"})
+            parts.append((t["volume_cm3"], [t["x"], t["y"]]))
+            elems.append({"name": f"float{i}", "x": t["x"], "z": 0.0, "y0": t["y"] - 44.0, "y1": t["y"] + 44.0,
+                          "width_h": 35.0, "width_v": 35.0, "cd_cross": 1.0, "segments": 1})
+        rest = mods["mass_kg"] - sum(c["mass"] for c in comps)
+        ty = sum(t["y"] for t in mods["tubes"]) / len(mods["tubes"])
+        for name, x, y in (("mount_ballast2", b["x"] + 10.0, a["ballast_y"]), ("mount_floats", 90.2, ty)):
+            comps.append({"name": name, "mass": round(rest / 2, 4), "pos": [x, round(y, 2), 0.0], "shape": "point"})
+    m = sum(c["mass"] for c in comps)
+    cg_x = sum(c["mass"] * c["pos"][0] for c in comps) / m
+    cg_y = sum(c["mass"] * c["pos"][1] for c in comps) / m
+    vol_t = vol0 + sum(v for v, _ in parts)
+    cb = [round((vol0 * cb0[i] + sum(v * p[i] for v, p in parts)) / vol_t, 2) for i in (0, 1)] + [cb0[2]]
+    tow = [round(a["tow"][0], 2), round(a["tow"][1], 2), 0.0]
+    j = lambda v: json.dumps(v, separators=(",", ":"))  # noqa: E731
+    out = ["--set", "mass.components=" + j(comps), "--set", f"mass.total={m:.4f}",
+           "--set", f"cg.x_mm={cg_x:.2f}", "--set", f"cg.y_mm={cg_y:.2f}",
+           "--set", "body.elements=" + j(elems), "--set", f"buoyancy.volume={vol_t:.1f}",
+           "--set", "buoyancy.cb=" + j(cb), "--set", "tow_point.mode=rigid",
+           "--set", "tow_point.pos=" + j(tow), "--set", f"tail.chord={chord:.2f}",
+           "--set", f"tail.y_le={y_le:.2f}", "--set", "tail.panels=" + j(panels)]
+    geo = {"layout": "asbuilt", "mass_kg": round(m, 4), "cg": [round(cg_x, 2), round(cg_y, 2)], "cb": cb,
+           "tow": tow, "volume_cm3": round(vol_t, 1), "housing_kg": h["mass"], "housing_y": h["pos"][1],
+           "buoyant_sea_g": round(vol_t * 1.025 - m * 1000), "tail_mass_g": round(comps[-1]["mass"] * 1000, 1),
+           "tow_ahead_of_cg_mm": round(cg_y - tow[1], 1), "tow_above_cg_mm": round(tow[0] - cg_x, 1),
+           "tail_qc_behind_cg_mm": round(y_le + 0.25 * chord - cg_y, 1)}
+    return out, geo
+
+
 GEOMETRY_KEYS = ("mass.components", "mass.total", "cg.x_mm", "cg.y_mm", "body.elements", "buoyancy.cb",
                  "buoyancy.volume", "tow_point.pos", "tow_point.mode", "tail.y_le", "tail.chord",
                  "tail.panels", "body.axial_center_y")
@@ -1831,7 +1957,7 @@ def score_autotune(run: Path) -> dict:
 
 
 def autotune_jobs():
-    sets, geo = _compact_sets("spine", arm=668, k=1.0)
+    sets, geo = _asbuilt_sets(ASBUILT_3DEC)
     jobs = []
     for v, extra, tag in ((0.8, [], ""), (1.0, [], ""), (1.2, [], ""),
                           (1.0, ["--kick", "330:250"], "_kick"),
@@ -1842,7 +1968,7 @@ def autotune_jobs():
                 "--param-file", PITCH_PARAMS["softer"],
                 "--set", "cable.length=20", "--set", "cable.segments=20", "--set", "cable.model=inextensible",
                 *sets, "--ext-set", "tether_length_m=20.0", *extra]
-        rid = f"sw_AT_v{v:.1f}".replace(".", "p") + tag
+        rid = f"sw_AB3_v{v:.1f}".replace(".", "p") + tag           # as modified 3 Dec (sw_AB_: 2 Dec, sw_AT_: spine study)
         jobs.append((rid, argv, score_autotune, {"study": "autotune", "speed": v, "variant": tag or "base"}))
     return jobs
 

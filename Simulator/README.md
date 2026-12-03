@@ -148,7 +148,7 @@ fish flies one calibration card per transect; turns are held at 4 m.
 
    ```sh
    python3 Simulator/analysis/autotune_fit.py --fish-log fish.BIN --boat-log boat.BIN \
-       --geometry spine --tether 20 --out Simulator/runs/autotune/fit
+       --geometry asbuilt --tether 20 --out Simulator/runs/autotune/fit
    ```
 
    It cuts the cards out of the fish log (`NVAL` `CAL_*` markers), replays
