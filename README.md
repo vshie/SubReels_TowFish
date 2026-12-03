@@ -397,7 +397,7 @@ and upload it directly:
 ### First run
 
 1. Install the extension and open its page from the BlueOS sidebar.
-2. Set **Tow Vehicle IP** to the boat's address (default `192.168.2.12`).
+2. Set **Tow Vehicle IP** to the boat's address (default `192.168.2.22`; `.12` is the G.hn adapter).
 3. Set the camera to maximum quality. On a RadCam at `192.168.2.10`
    (`admin` / `blue`): Configuration → Video & Audio → resolution `3840x2160`,
    coding quality at maximum.

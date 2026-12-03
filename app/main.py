@@ -176,7 +176,8 @@ _HTTP.mount("http://", requests.adapters.HTTPAdapter(
 
 # Persisted configuration — survives restarts
 CONFIG_FILE = "/app/videorecordings/subreels_towfish_config.json"
-DEFAULT_TOW_VEHICLE_IP = "192.168.2.12"
+# The tow boat's tether-side address. Not .12: that is the G.hn adapter.
+DEFAULT_TOW_VEHICLE_IP = "192.168.2.22"
 DEFAULT_CONTAINER_FORMAT = "mp4"
 VALID_CONTAINER_FORMATS = ("mp4", "mpegts")
 DEFAULT_STREAM_PROTOCOL = "udp"

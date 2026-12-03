@@ -41,7 +41,7 @@ def component(*messages):
     return {"messages": {name: payload for name, payload in messages}}
 
 
-# Shape taken from the live BlueBoat at 192.168.2.12: vehicle 1 is
+# Shape taken from a live BlueBoat: vehicle 1 is
 # BlueOS, vehicle 2 is ArduRover, 255 is GCS traffic.
 LIVE_BOAT = {
     "2": {
