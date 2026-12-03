@@ -484,11 +484,6 @@ SURF_RIGHTING_TIMEOUT_S = 30.0
 # centred: the roll controller alone, no collective. Either way the
 # rescue ends in ALT_HOLD.
 SURF_STABILIZE_RIGHTING_TIMEOUT_S = 60.0
-# One surface zone for the shore-launch guard and auto-righting (owner,
-# 1 Dec): shallower than this, armed MANUAL means launch transit (full up)
-# and a rolled fish is righted in STABILIZE; deeper, MANUAL is a pilot or
-# the auto-righting snap flying it, and the guard leaves RC3 alone.
-SURFACE_ZONE_DEPTH_M = 1.0
 # At the surface the MANUAL snap does not work: full wing differential
 # with the wings half out of the water whips the fish past upright, so it
 # never settles inside SURF_RIGHTED_ROLL_DEG and the drill burns its whole
@@ -498,8 +493,21 @@ SURFACE_ZONE_DEPTH_M = 1.0
 # it up); the snap is for roll-overs at depth, where it rights in ~2 s.
 # Its descent then starts at this fraction of full down instead of from
 # neutral, so it does not idle at the surface waiting for the ramp.
-AUTORIGHT_SURFACE_DEPTH_M = SURFACE_ZONE_DEPTH_M
+AUTORIGHT_SURFACE_DEPTH_M = 1.0
 AUTORIGHT_SURFACE_DESCENT_START_FRAC = 0.5
+# But STABILIZE cannot roll a fully inverted fish at the surface: near 180
+# deg it asks for only a few degrees of wing differential (rehearsal, 1 Dec:
+# stuck inverted at 177 deg). Rolled past AUTORIGHT_SURFACE_SNAP_ROLL_DEG
+# there, the snap goes first and STABILIZE catches the fish once it is
+# inside AUTORIGHT_SURFACE_CATCH_ROLL_DEG, before it whips past upright; a
+# STABILIZE still inverted after AUTORIGHT_SURFACE_STAB_S snaps again. The
+# whole righting is capped at AUTORIGHT_RIGHTING_MAX_S.
+AUTORIGHT_SURFACE_SNAP_ROLL_DEG = 120.0
+AUTORIGHT_SURFACE_CATCH_ROLL_DEG = 60.0
+AUTORIGHT_SURFACE_STAB_S = 5.0
+AUTORIGHT_RIGHTING_MAX_S = 90.0
+# A failed rescue (not an operator's cancel) watches again after this.
+AUTORIGHT_RETRY_S = 10.0
 # A mode change is re-sent once a second until HEARTBEAT confirms it,
 # giving up after this long.
 SURF_MODE_CONFIRM_S = 5.0
@@ -525,6 +533,9 @@ AUTORIGHT_TURN_ENTRY_LOOKBACK_S = 30.0
 SURF_DESCENT_RAMP_FRAC_PER_S = 0.05
 SURF_DESCENT_MAX_FRAC = 1.0
 SURF_DESCENT_MIN_BOAT_SPEED_MS = 0.9
+# A calibration session knows the mission's speed: there "slowed" means
+# below that speed by the cards' own margin, or a 0.8 m/s mission could
+# never descend after a rescue (rehearsal, 1 Dec: 120 s at the surface).
 SURF_DESCENT_TIMEOUT_S = 120.0
 # Tether twist: the net number of full rolls since the operator last
 # reset it, persisted so a reboot keeps it. Written to disk when it has
@@ -7121,9 +7132,7 @@ def get_thrust_status_snapshot() -> dict:
 # This winged towfish dives at its passive/disarmed surface position. During
 # a shore launch MANUAL is the intentional transit mode, so an armed fish in
 # MANUAL must never be allowed to retain neutral/down wing collective. Keep
-# RC3 at its full-up endpoint until either condition clears, or the fish is
-# below SURFACE_ZONE_DEPTH_M: MANUAL at depth is a pilot (or the
-# auto-righting snap) flying it, not a launch. An unknown depth lifts. All writes use
+# RC3 at its full-up endpoint until either condition clears. All writes use
 # the shared thrust path above, giving this safety interlock priority over
 # widget jog and surf-track commands without creating a second RC3 writer.
 _LAUNCH_LIFT_POLL_S = 0.2
@@ -7138,15 +7147,12 @@ class LaunchLiftGuard:
 
     def _tick(self) -> None:
         hb = _cached_heartbeat_snapshot()
-        depth = _get_towfish_depth_m()
         # Auto-righting flies MANUAL on purpose (stick neutral + roll
         # stick); the guard stands down until the rescue is over.
         should_lift = (
             hb.get("armed") is True
             and hb.get("custom_mode") == MODE_MANUAL
             and not _autoright.is_active()
-            and not (isinstance(depth, (int, float))
-                     and depth >= SURFACE_ZONE_DEPTH_M)
         )
         with self._lock:
             was_active = self._active
@@ -7189,7 +7195,7 @@ class LaunchLiftGuard:
         return {
             "active": active,
             "pwm": Z_PWM_MAX if active else Z_PWM_NEUTRAL,
-            "condition": "armed_manual_surface",
+            "condition": "armed_manual",
         }
 
 
@@ -8082,6 +8088,15 @@ def _wrap180(deg: float) -> float:
     return (deg + 180.0) % 360.0 - 180.0
 
 
+def _descent_min_boat_speed() -> float:
+    cal = globals().get("_calibration")
+    mission = getattr(cal, "mission_speed", None) if cal is not None else None
+    if (isinstance(mission, (int, float)) and mission > 0
+            and getattr(cal, "state", "off") not in ("off", "cancelled")):
+        return min(SURF_DESCENT_MIN_BOAT_SPEED_MS, mission - CAL_BOAT_SLOW_MPS)
+    return SURF_DESCENT_MIN_BOAT_SPEED_MS
+
+
 def _at_surface(fish_depth) -> bool:
     return (isinstance(fish_depth, (int, float))
             and fish_depth < AUTORIGHT_SURFACE_DEPTH_M)
@@ -8144,6 +8159,8 @@ class AutoRightController:
         self._roll_dir: int | None = None
         # The rescue has been at the surface (STABILIZE instead of the snap).
         self._surfaced = False
+        # After a failed rescue, when the watch re-arms.
+        self._retry_at: float | None = None
         # Tether twist.
         self._last_roll_deg: float | None = None
         self._twist_persisted = tether_twist_turns
@@ -8287,6 +8304,10 @@ class AutoRightController:
             self._update_twist(roll, armed)
             if abs_roll is not None and abs_roll < SURF_RIGHTED_ROLL_DEG:
                 self._armed_watch = True
+                self._retry_at = None
+            elif self._retry_at is not None and now >= self._retry_at:
+                self._armed_watch = True
+                self._retry_at = None
             watching = (armed is True and abs_roll is not None
                         and abs_roll > SURF_INVERT_ROLL_DEG
                         and (custom_mode == MODE_ALT_HOLD
@@ -8305,7 +8326,7 @@ class AutoRightController:
             elif self.state in ("idle", "waiting", "descending"):
                 fire = self._should_fire_locked(now)
                 if fire and self._armed_watch:
-                    mode_to_send = self._start_locked(now, fish_depth)
+                    mode_to_send = self._start_locked(now, fish_depth, abs_roll)
                     send = ("release",)
                 elif self.state == "descending":
                     mode_to_send, send = self._plan_locked(
@@ -8353,11 +8374,13 @@ class AutoRightController:
             return False
         return now - self._inverted_since >= SURF_INVERT_DWELL_S
 
-    def _start_locked(self, now, fish_depth=None) -> int:
-        """Enter the MANUAL drill -- or STABILIZE, at the surface -- and
-        return the mode to request."""
+    def _start_locked(self, now, fish_depth=None, abs_roll=None) -> int:
+        """Enter the MANUAL drill -- or STABILIZE, at the surface unless
+        inverted -- and return the mode to request."""
         restart = self.is_rescue_locked()
-        surface = _at_surface(fish_depth)
+        surface = (_at_surface(fish_depth)
+                   and not (abs_roll is not None
+                            and abs_roll > AUTORIGHT_SURFACE_SNAP_ROLL_DEG))
         self.state = "stabilize" if surface else "manual"
         if not restart:
             self._rescue_started_at = now
@@ -8371,7 +8394,7 @@ class AutoRightController:
         self._roll_dir = None
         self._last_command = None
         self._last_down_gate_reason = None
-        self._surfaced = surface
+        self._surfaced = _at_surface(fish_depth)
         if surface:
             self._note(f"rolled over at the surface ({fish_depth:.1f} m): "
                        "STABILIZE, sticks centred")
@@ -8393,8 +8416,11 @@ class AutoRightController:
         self.state = "idle"
         if outcome != "rescued":
             # Do not re-trigger on the same inversion: the operator owns
-            # it until the fish has been upright again.
+            # it until the fish has been upright again -- unless nobody
+            # cancelled it, in which case try again after a pause.
             self._armed_watch = False
+            self._retry_at = (now + AUTORIGHT_RETRY_S
+                              if outcome == "rescue_failed" else None)
         self._note(f"{outcome}: {event}")
 
     def _roll_stick(self, now, roll, fish_depth) -> int:
@@ -8439,7 +8465,23 @@ class AutoRightController:
 
         if self.state in ("manual", "stabilize"):
             stabilize = self.state == "stabilize"
-            if not stabilize and _at_surface(fish_depth):
+            if (now - self._rescue_started_at >= AUTORIGHT_RIGHTING_MAX_S):
+                self._end_locked(now, "rescue_failed",
+                                 f"not upright after {AUTORIGHT_RIGHTING_MAX_S:.0f} s")
+                return None, ("release",)
+            if (stabilize and _at_surface(fish_depth) and abs_roll is not None
+                    and abs_roll > AUTORIGHT_SURFACE_SNAP_ROLL_DEG
+                    and now - self._phase_since >= AUTORIGHT_SURFACE_STAB_S):
+                self.state = "manual"
+                self._phase_since = now
+                self._righted_since = None
+                self._roll_dir = None
+                self._last_command = None
+                self._note(f"still inverted at the surface ({abs_roll:.0f} deg): MANUAL snap")
+                return self._request_mode_locked(now, MODE_MANUAL), ("release",)
+            if (not stabilize and _at_surface(fish_depth)
+                    and (abs_roll is None
+                         or abs_roll <= AUTORIGHT_SURFACE_CATCH_ROLL_DEG)):
                 self.state = "stabilize"
                 self._surfaced = True
                 self._phase_since = now
@@ -8518,7 +8560,7 @@ class AutoRightController:
         # straight to full down is what dragged the boat's speed down on
         # 4 Nov.
         self._last_down_gate_reason = None
-        if speed is None or speed < SURF_DESCENT_MIN_BOAT_SPEED_MS:
+        if speed is None or speed < _descent_min_boat_speed():
             self._last_down_gate_reason = "too_slow_to_dive"
         elif (wing_collective is not None
                 and wing_collective >= SURF_WING_SAT_US):

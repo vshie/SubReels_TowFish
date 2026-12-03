@@ -45,7 +45,7 @@ stub("photogrammetry_meta")
 import main  # noqa: E402
 
 
-def tick(guard, *, armed, mode, depth=0.2):
+def tick(guard, *, armed, mode):
     calls = []
     heartbeat = {
         "armed": armed,
@@ -54,7 +54,6 @@ def tick(guard, *, armed, mode, depth=0.2):
     }
     with mock.patch.object(main, "_cached_heartbeat_snapshot",
                            return_value=heartbeat), \
-         mock.patch.object(main, "_get_towfish_depth_m", return_value=depth), \
          mock.patch.object(
              main, "_set_thrust_command",
              side_effect=lambda direction, pwm, source: calls.append(
@@ -97,18 +96,6 @@ calls = tick(guard, armed=False, mode=main.MODE_MANUAL)
 check("disarming centers and releases", calls == [
     (None, main.Z_PWM_NEUTRAL, "launch_guard")
 ], f"got {calls}")
-
-print("\nsurface zone only")
-guard = main.LaunchLiftGuard()
-check("armed MANUAL deeper than the zone: RC3 left alone",
-      tick(guard, armed=True, mode=main.MODE_MANUAL, depth=main.SURFACE_ZONE_DEPTH_M + 0.5) == [])
-check("unknown depth still lifts", tick(guard, armed=True, mode=main.MODE_MANUAL, depth=None)
-      == [("up", main.Z_PWM_MAX, "launch_guard")])
-calls = tick(guard, armed=True, mode=main.MODE_MANUAL, depth=main.SURFACE_ZONE_DEPTH_M + 0.1)
-check("lifting fish taken below the zone: centred and released",
-      calls == [(None, main.Z_PWM_NEUTRAL, "launch_guard")], f"got {calls}")
-check("shallower than the zone lifts again",
-      tick(guard, armed=True, mode=main.MODE_MANUAL, depth=0.9) == [("up", main.Z_PWM_MAX, "launch_guard")])
 
 print("\npriority")
 main._thrust_source = "launch_guard"

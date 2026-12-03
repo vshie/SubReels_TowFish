@@ -266,11 +266,11 @@ check("release on the way out", calls and calls[-1][0] is None, f"got {calls}")
 
 print("\nsurface: STABILIZE at once, not the snap; descent starts part way")
 ctrl = fresh()
-tick(ctrl, 3000.0, roll=150.0, depth=0.2)
-calls = tick(ctrl, 3000.0 + DWELL + 0.1, roll=150.0, depth=0.2)
+tick(ctrl, 3000.0, roll=80.0, depth=0.2)
+calls = tick(ctrl, 3000.0 + DWELL + 0.1, roll=80.0, depth=0.2)
 check("rolled over at the surface -> STABILIZE", ctrl.state == "stabilize"
       and WRITER.modes[-1] == STAB, f"state={ctrl.state} modes={WRITER.modes}")
-calls = tick(ctrl, 3001.0, roll=150.0, depth=0.2, mode=STAB)
+calls = tick(ctrl, 3001.0, roll=80.0, depth=0.2, mode=STAB)
 check("sticks released, no roll snap", calls and calls[-1][0] is None, f"got {calls}")
 tick(ctrl, 3003.0, roll=5.0, depth=0.1, mode=STAB)
 tick(ctrl, 3003.0 + main.SURF_RIGHTED_HOLD_S + 0.1, roll=5.0, depth=0.1, mode=STAB)
@@ -283,8 +283,29 @@ check("at depth -> the MANUAL snap", ctrl.state == "manual")
 calls = tick(ctrl, t, roll=150.0, depth=2.0, mode=MAN)
 check("snap drives the roll stick", calls and calls[-1][3] != main.Z_PWM_NEUTRAL, f"got {calls}")
 tick(ctrl, t + 0.5, roll=150.0, depth=0.3, mode=MAN)
-check("snap reaches the surface -> STABILIZE", ctrl.state == "stabilize"
+check("snap reaching the surface still inverted keeps snapping", ctrl.state == "manual")
+tick(ctrl, t + 1.0, roll=50.0, depth=0.3, mode=MAN)
+check("inside 60 deg at the surface -> STABILIZE catches it", ctrl.state == "stabilize"
       and WRITER.modes[-1] == STAB, f"state={ctrl.state} modes={WRITER.modes}")
+
+print("\nsurface, fully inverted: snap first, STABILIZE to catch, snap again if stuck")
+ctrl = fresh()
+tick(ctrl, 3200.0, roll=175.0, depth=0.1)
+tick(ctrl, 3200.0 + DWELL + 0.1, roll=175.0, depth=0.1)
+check("inverted at the surface -> MANUAL snap", ctrl.state == "manual"
+      and WRITER.modes[-1] == MAN, f"state={ctrl.state} modes={WRITER.modes}")
+calls = tick(ctrl, 3201.0, roll=175.0, depth=0.1, mode=MAN)
+check("full roll stick", calls and abs(calls[-1][3] - main.Z_PWM_NEUTRAL) == 400, f"got {calls}")
+tick(ctrl, 3202.0, roll=55.0, depth=0.1, mode=MAN)
+check("caught in STABILIZE", ctrl.state == "stabilize")
+tick(ctrl, 3203.0, roll=170.0, depth=0.1, mode=STAB)
+tick(ctrl, 3203.0 + main.AUTORIGHT_SURFACE_STAB_S + 0.1, roll=170.0, depth=0.1, mode=STAB)
+check("STABILIZE stuck inverted -> snap again", ctrl.state == "manual"
+      and WRITER.modes[-1] == MAN, f"state={ctrl.state} modes={WRITER.modes}")
+check("surface descent fraction still applies", ctrl._surfaced is True)
+tick(ctrl, 3200.0 + main.AUTORIGHT_RIGHTING_MAX_S + 1.0, roll=170.0, depth=0.1, mode=MAN)
+check("whole righting capped", ctrl.state == "idle"
+      and ctrl.snapshot()["last"]["outcome"] == "rescue_failed", f"state={ctrl.state}")
 
 # ---------------------------------------------------------------------------
 print("\nresume depth: fish depth when the boat reached the turn's first waypoint")
@@ -297,7 +318,7 @@ check("captured at the first corner", ctrl._turn_entry_depth_m == 4.6,
 tick(ctrl, 2015.0, roll=150.0, depth=0.4, seq=8)
 tick(ctrl, 2018.0, roll=150.0, depth=0.4, seq=8)
 tick(ctrl, 2021.0, roll=150.0, depth=0.4, seq=8)
-check("rescue resumes to it", ctrl.state == "stabilize"   # rolled at the surface
+check("rescue resumes to it", ctrl.state == "manual"   # inverted at the surface: snap
       and ctrl._resume_depth_m == 4.6, f"state={ctrl.state} "
       f"resume={ctrl._resume_depth_m}")
 
@@ -352,10 +373,14 @@ check("rescue_failed -> idle", ctrl.state == "idle"
       and ctrl.snapshot()["last"]["outcome"] == "rescue_failed",
       f"state={ctrl.state}")
 check("no further mode request", WRITER.modes[-1] == STAB, f"got {WRITER.modes}")
-tick(ctrl, t2 + 70.0, roll=150.0, depth=0.3)
-tick(ctrl, t2 + 80.0, roll=150.0, depth=0.3)
-check("no re-trigger on the same inversion",
+tick(ctrl, t2 + 62.0, roll=150.0, depth=0.3)
+tick(ctrl, t2 + 64.0, roll=150.0, depth=0.3)
+check("no re-trigger straight away",
       ctrl.state in ("idle", "waiting") and WRITER.modes[-1] == STAB)
+tick(ctrl, t2 + 60.1 + main.AUTORIGHT_RETRY_S + 0.5, roll=150.0, depth=0.3)
+tick(ctrl, t2 + 60.1 + main.AUTORIGHT_RETRY_S + 1.5, roll=150.0, depth=0.3)
+check("a failed rescue tries again after the pause", ctrl.is_rescue_locked(),
+      f"state={ctrl.state}")
 
 print("\ncancel: operator input or mode change")
 ctrl, t = start_rescue()

@@ -268,6 +268,18 @@ start(ctrl, 0.0, "ramp-dive", 50.0)
 run(ctrl, fish, 60.0, 0.0)
 check("dive_end is budget, not a stall", ctrl.result.get("dive_end") == "budget", str(ctrl.result))
 
+print("\nauto-righting descent: slow-boat gate follows the mission speed")
+ctrl, fish = fresh()
+check("no session: the fixed 0.9 m/s", main._descent_min_boat_speed() == main.SURF_DESCENT_MIN_BOAT_SPEED_MS)
+_saved_cal = main._calibration
+main._calibration = ctrl
+ctrl.start_session(0.8, thread=False)
+check("0.8 m/s session: 0.7 m/s", abs(main._descent_min_boat_speed() - 0.7) < 1e-9, str(main._descent_min_boat_speed()))
+ctrl.start_session(1.2, thread=False)
+check("1.2 m/s session: never above 0.9", main._descent_min_boat_speed() == main.SURF_DESCENT_MIN_BOAT_SPEED_MS)
+ctrl.state = "off"
+main._calibration = _saved_cal
+
 print("\noperator input cancels")
 ctrl, fish = fresh()
 start(ctrl, 0.0, "trim", 90.0, {"depth": 6.0})               # writes down at once
