@@ -319,7 +319,7 @@ The `/dev/video2` bind is inherited from the original video recorder and is not
 used here, since this extension captures over RTSP. Drop that one line if your
 towfish has no `/dev/video2`.
 
-#### Tow boat: the Cockpit widget link
+#### Tow boat: the Cockpit widget and map link
 
 Cockpit only lists widgets from the BlueOS of the vehicle it is connected
 to. In the field that is the tow boat, not the towfish, so the boat needs a
@@ -370,6 +370,25 @@ on every push to `main`.
 4. Connect Cockpit to the boat, open edit mode, and drag **SubReels TowFish**
    from the extension widgets onto a view. The widget loads directly from the
    towfish over the network.
+5. **The towfish on Cockpit's map** (Cockpit 1.20 or later): open the
+   **Extension features** dialog, go to the **Connections** tab and press
+   **Connect** next to **Towfish position**. Cockpit saves it under
+   **Settings → General → Generic WebSocket connections**. By hand, the URL is
+   `ws://{{ vehicle-address }}/extensionv2/subreelstowfishlink/cockpit_ws`.
+   The Map widget and Mission Planning then show the towfish's estimated
+   position as one overlay, **Towfish (estimated)**:
+   - an orange fish-shaped arrow pointing where the towfish is heading (its
+     own compass; its track when that is unavailable), drawn to scale (about
+     4 m), so it changes size with zoom;
+   - a dot at the estimate, which stays visible when zoomed out;
+   - a faint circle showing the estimate's uncertainty;
+   - a trail of the last two minutes.
+
+   Only the towfish is drawn: Cockpit already shows the boat. When the
+   estimate is more than 5 s old (towfish unreachable, tether length not set,
+   or no boat fix on the towfish), the overlay turns grey as **Towfish (no
+   estimate)**. The link's page repeats these steps and shows whether the
+   feed is live.
 
 When Cockpit is connected straight to the towfish (bench work), the link isn't
 needed: the towfish extension lists the widget itself.
