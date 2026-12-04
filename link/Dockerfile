@@ -9,7 +9,7 @@ RUN mkdir -p /app/data
 ENV PYTHONUNBUFFERED=1
 EXPOSE 5424
 
-LABEL version="0.99"
+LABEL version="1.0"
 
 ARG IMAGE_NAME
 LABEL permissions='\

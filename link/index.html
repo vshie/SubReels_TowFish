@@ -22,13 +22,14 @@
   .status { font-weight: 600; }
   .ok { color: var(--good); } .bad { color: var(--bad); }
   code { font-size: 13px; word-break: break-all; }
+  h2 { margin: 0; font-size: 17px; }
   ol { margin: 0; padding-left: 20px; color: var(--muted); }
 </style>
 </head>
 <body>
 <main>
   <h1>SubReels TowFish Link</h1>
-  <p>Adds the towfish's widget to this boat's Cockpit. The widget itself loads from the towfish over the network.</p>
+  <p>Adds the towfish's widget to this boat's Cockpit, and shows the towfish's estimated position on Cockpit's maps. Both come from the towfish over the network.</p>
   <div class="card">
     <label for="addr">Towfish address</label>
     <div class="row">
@@ -39,16 +40,42 @@
     <div>Widget URL: <code id="url"></code></div>
   </div>
   <div class="card">
+    <h2>Add the widget</h2>
     <ol>
       <li>Connect Cockpit to this boat.</li>
       <li>Open Cockpit's edit mode and find <b>SubReels TowFish</b> with the other extension widgets.</li>
       <li>Drag it onto a view. It shows data while the towfish extension is reachable at the address above.</li>
     </ol>
   </div>
+  <div class="card">
+    <h2>Show the towfish on Cockpit's map</h2>
+    <p>Needs <b>Cockpit 1.20 or later</b>. Older versions show the widget but not the map.</p>
+    <ol>
+      <li>Connect Cockpit to this boat.</li>
+      <li>Open the <b>Extension features</b> dialog, go to the <b>Connections</b> tab and press <b>Connect</b> next to <b>Towfish position</b>.
+        Cockpit saves it under <b>Settings → General → Generic WebSocket connections</b>, and it follows the boat if its address changes.</li>
+      <li>To add it by hand instead, use <code id="wsurl"></code></li>
+      <li>On the Map widget and in Mission Planning, the towfish appears as an orange fish-shaped arrow pointing where the towfish is heading (its own compass, or its track if that is unavailable), a dot at its estimated position, a faint circle showing the estimate's uncertainty, and a trail of its last two minutes. The arrow is drawn to scale (about 4 m), so it grows and shrinks with zoom; the dot stays visible when zoomed out.</li>
+      <li>It turns grey and is listed as <b>Towfish (no estimate)</b> when the towfish's estimate is more than 5 s old: the towfish is unreachable, its tether length isn't set, or it has no fix from this boat.</li>
+      <li>Hide or show it from the map's layer control as <b>Towfish (estimated)</b>. On the MiniMap, turn on <b>Show map overlays</b>.</li>
+    </ol>
+    <div class="status" id="mapstatus" role="status">Checking…</div>
+  </div>
 </main>
 <script>
   // Relative URLs: BlueOS serves this page under /extensionv2/<name>/.
   const $ = id => document.getElementById(id);
+  const ext = location.pathname.match(/\/extensionv2\/([^/]+)\//);
+  $('wsurl').textContent = 'ws://{{ vehicle-address }}' + (ext ? `/extensionv2/${ext[1]}` : ':5424') + '/cockpit_ws';
+  function showMap(m) {
+    if (!m) return;
+    const map = { live: [`Live: estimate ${m.estimate_age_s} s old`, 'ok'],
+                  stale: [`No fresh estimate (last ${m.estimate_age_s} s ago)`, 'bad'],
+                  none: ['No estimate from the towfish yet', 'bad'] }[m.state] || ['Unknown', 'bad'];
+    const n = m.cockpits === 1 ? '1 Cockpit connected' : `${m.cockpits} Cockpits connected`;
+    $('mapstatus').className = 'status ' + map[1];
+    $('mapstatus').textContent = `${map[0]} · ${n}`;
+  }
   async function refresh() {
     try {
       const s = await (await fetch('status')).json();
@@ -58,6 +85,7 @@
       $('status').textContent = s.reachable
         ? `Towfish reachable: ${s.name || 'extension'} ${s.version || ''}`
         : 'Towfish extension not reachable at this address';
+      showMap(s.map);
     } catch (e) {
       $('status').className = 'status bad'; $('status').textContent = 'Could not reach this link service';
     }
