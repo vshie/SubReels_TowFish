@@ -134,7 +134,7 @@ check("arrow points north along the track", abs((arrow_heading(msg) + 180) % 360
       f"{arrow_heading(msg):.1f}")
 ring = msg["overlay"]["geojson"]["features"][2]["geometry"]["coordinates"][0]
 xs = [link._distance_bearing(fish.lat, fish.lon, p[1], p[0])[0] for p in ring]
-check("arrow about 4 m long", 1.9 < max(xs) < 2.2, f"{max(xs):.2f}")
+check("arrow about 1 m long, the towfish's own length", 0.45 < max(xs) < 0.55, f"{max(xs):.2f}")
 for _ in range(10):                                   # then east
     clock.t += 1.0
     fish.move(0.0, 1.0)

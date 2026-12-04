@@ -110,10 +110,13 @@ HEADING_WINDOW_S = 15.0
 COLOR = "#ff7a1a"
 COLOR_EDGE = "#a33f00"
 COLOR_STALE = "#9e9e9e"
-# Top-down fish/arrowhead, (forward, right) metres about the estimate: about
-# the size Cockpit draws the BlueBoat at survey zoom (it scales with zoom).
-ARROW_SHAPE = [(2.0, 0.0), (0.3, 0.9), (-1.4, 0.35), (-2.0, 0.8), (-1.6, 0.0),
-               (-2.0, -0.8), (-1.4, -0.35), (0.3, -0.9)]
+# Top-down fish/arrowhead, (forward, right) metres about the estimate: 1 m
+# long, the towfish's own length, about half Cockpit's BlueBoat icon at survey
+# zoom (owner, 4 Dec; 4 m drew it bigger than the boat). It scales with zoom.
+ARROW_SCALE = 0.25
+ARROW_SHAPE = [(f * ARROW_SCALE, r * ARROW_SCALE) for f, r in
+               [(2.0, 0.0), (0.3, 0.9), (-1.4, 0.35), (-2.0, 0.8), (-1.6, 0.0),
+                (-2.0, -0.8), (-1.4, -0.35), (0.3, -0.9)]]
 _M_PER_DEG_LAT = 111_320.0
 
 

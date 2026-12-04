@@ -378,8 +378,8 @@ on every push to `main`.
    The Map widget and Mission Planning then show the towfish's estimated
    position as one overlay, **Towfish (estimated)**:
    - an orange fish-shaped arrow pointing where the towfish is heading (its
-     own compass; its track when that is unavailable), drawn to scale (about
-     4 m), so it changes size with zoom;
+     own compass; its track when that is unavailable), drawn to scale (1 m,
+     the towfish's own length), so it changes size with zoom;
    - a dot at the estimate, which stays visible when zoomed out;
    - a faint circle showing the estimate's uncertainty;
    - a trail of the last two minutes.
