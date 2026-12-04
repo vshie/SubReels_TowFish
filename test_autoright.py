@@ -472,7 +472,7 @@ check("guard idle after the rescue ends in ALT_HOLD",
       guard_tick(guard, mode=ALT) == [])
 calls = guard_tick(guard, mode=MAN)
 check("guard takes over any other armed MANUAL",
-      calls == [("up", main.Z_PWM_MAX, "launch_guard")], f"got {calls}")
+      calls == [("up", main.LAUNCH_LIFT_PWM, "launch_guard")], f"got {calls}")
 main._autoright = saved_autoright
 main._thrust_source = None
 main._thrust_deadline = None

@@ -7137,6 +7137,12 @@ def get_thrust_status_snapshot() -> dict:
 # the shared thrust path above, giving this safety interlock priority over
 # widget jog and surf-track commands without creating a second RC3 writer.
 _LAUNCH_LIFT_POLL_S = 0.2
+# Up, but not full up: in MANUAL RC3 drives the wings directly (1900 put
+# both servos on their stops, about 45 deg of wing, far past stall). On
+# 4 Dec that load -- and the same at full down -- browned the fish out
+# over its 3-4 ohm tether supply. 1640 is about +-175 us at the servos,
+# ~16 deg of wing: still a firm lift at the surface, a third of the travel.
+LAUNCH_LIFT_PWM = 1640
 
 
 class LaunchLiftGuard:
@@ -7159,11 +7165,11 @@ class LaunchLiftGuard:
             was_active = self._active
 
         if should_lift:
-            _set_thrust_command("up", Z_PWM_MAX, source="launch_guard")
+            _set_thrust_command("up", LAUNCH_LIFT_PWM, source="launch_guard")
             if not was_active:
                 logger.warning(
-                    "Launch lift guard active: armed MANUAL, RC3 full up (%d)",
-                    Z_PWM_MAX,
+                    "Launch lift guard active: armed MANUAL, RC3 lift (%d)",
+                    LAUNCH_LIFT_PWM,
                 )
             with self._lock:
                 self._active = True
@@ -7195,7 +7201,7 @@ class LaunchLiftGuard:
             active = self._active
         return {
             "active": active,
-            "pwm": Z_PWM_MAX if active else Z_PWM_NEUTRAL,
+            "pwm": LAUNCH_LIFT_PWM if active else Z_PWM_NEUTRAL,
             "condition": "armed_manual",
         }
 
@@ -9314,7 +9320,7 @@ def vehicle_arm():
         # MANUAL: start the launch-safe wing command immediately.
         hb = _cached_heartbeat_snapshot()
         if hb.get("custom_mode") == MODE_MANUAL:
-            _set_thrust_command("up", Z_PWM_MAX, source="launch_guard")
+            _set_thrust_command("up", LAUNCH_LIFT_PWM, source="launch_guard")
     elif ok:
         _set_thrust_command(None, Z_PWM_NEUTRAL, source="launch_guard")
     return jsonify({"success": ok, "armed": want_armed}), (200 if ok else 502)
@@ -9338,7 +9344,7 @@ def vehicle_mode():
             and _cached_heartbeat_snapshot().get("armed") is True):
         # Prime RC3 before the autopilot's next HEARTBEAT reports the new
         # mode so an already-armed fish drives its wings up immediately.
-        _set_thrust_command("up", Z_PWM_MAX, source="launch_guard")
+        _set_thrust_command("up", LAUNCH_LIFT_PWM, source="launch_guard")
     elif ok:
         _set_thrust_command(None, Z_PWM_NEUTRAL, source="launch_guard")
     return jsonify({"success": ok, "mode": mode_name}), (200 if ok else 502)

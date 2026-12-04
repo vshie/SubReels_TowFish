@@ -68,15 +68,15 @@ print("\nlaunch lift condition")
 guard = main.LaunchLiftGuard()
 calls = tick(guard, armed=True, mode=main.MODE_MANUAL)
 check("armed MANUAL commands up", calls == [
-    ("up", main.Z_PWM_MAX, "launch_guard")
+    ("up", main.LAUNCH_LIFT_PWM, "launch_guard")
 ], f"got {calls}")
-check("armed MANUAL uses the full RC3 endpoint",
-      calls[0][1] == 1900, f"got {calls[0][1]}")
+check("armed MANUAL lifts, short of the wing stops",
+      main.Z_PWM_NEUTRAL < calls[0][1] < main.Z_PWM_MAX, f"got {calls[0][1]}")
 check("guard reports active", guard.snapshot()["active"] is True)
 
 calls = tick(guard, armed=True, mode=main.MODE_MANUAL)
 check("full-up command is refreshed", calls == [
-    ("up", main.Z_PWM_MAX, "launch_guard")
+    ("up", main.LAUNCH_LIFT_PWM, "launch_guard")
 ], f"got {calls}")
 
 print("\nrelease conditions")
