@@ -29,22 +29,31 @@ from __future__ import annotations
 import collections
 import math
 
-SAG = 0.985
-TOW_POINT_TO_BODY_M = 0.43
+# Straight-leg layback fitted to the simulator's steady tow (as-built spine
+# fish, 4 Dec calibration): 7.17 m on an 8 m tether at 3.6 m, 23.41 m on 25 m
+# at 7.4 m. Was 0.985 with the earlier fish and an uncalibrated tether.
+SAG = 0.971
+# The as-built spine fish (Simulator analysis/sweep.py _asbuilt_sets): its tow
+# point, the soft shackle on the upper tube, is 0.23 m ahead of the CG and
+# 0.13 m above it. Was 0.43 / 0.17 for the earlier fish.
+TOW_POINT_TO_BODY_M = 0.23
 # Geometry for the reach limit: the boat's tow point sits this far above the
 # water, the fish's tow point this far above its depth sensor (the CG).
 BOAT_TOW_POINT_HEIGHT_M = 0.1
-FISH_TOW_POINT_ABOVE_CG_M = 0.17
+FISH_TOW_POINT_ABOVE_CG_M = 0.13
 EARTH_R = 6371000.0
 METHODS = ("fixed", "geometric", "path", "pursuit", "chain", "drag")
 
 # Drag model constants (Blue Robotics Fathom tether, towfish geometry report).
 RHO_WATER = 1025.0
 TETHER_D_M = 0.0075
-TETHER_CN = 1.2
+TETHER_CN = 1.46              # 4 Dec sea-trial calibration (Simulator config cable.cd_normal)
 TETHER_CT = 0.02
 TETHER_NODE_KG_PER_M = 0.044 + RHO_WATER * math.pi * TETHER_D_M ** 2 / 4.0   # + added mass
-FISH_CDA_M2 = 0.0115          # ~5.9 N at 1 m/s (geometry report 2.5)
+# Fish drag along its length: the simulator's calibrated body.axial_cda (0.0081)
+# plus the foils' profile drag at zero lift (0.0012). Was 0.0115 (geometry
+# report 2.5, ~5.9 N at 1 m/s) before the 4 Dec sea-trial calibration.
+FISH_CDA_M2 = 0.0093
 FISH_MASS_KG = 3.6            # fish + surge added mass
 
 

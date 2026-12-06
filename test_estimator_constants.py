@@ -17,6 +17,7 @@ import towed_position as tp  # noqa: E402
 from towsim.frames import Config  # noqa: E402
 
 cfg = Config()
+FOIL_PROFILE_CDA_M2 = 0.0012
 PAIRS = [
     ("water density", tp.RHO_WATER, float(cfg["water.density"])),
     ("tether diameter (m)", tp.TETHER_D_M, float(cfg["cable.diameter"]) / 1000.0),
@@ -26,6 +27,17 @@ PAIRS = [
      tp.TETHER_NODE_KG_PER_M - tp.RHO_WATER * 3.141592653589793 * tp.TETHER_D_M ** 2 / 4.0,
      float(cfg["cable.linear_mass"])),
     ("boat tow point height (m)", tp.BOAT_TOW_POINT_HEIGHT_M, float(cfg["cable.boat_attach_height"])),
+    # The fish's drag along its length: the simulator's body part plus the
+    # foils' profile drag at zero lift (0.0012 m^2, geometry report 2.5).
+    ("fish drag area (m^2)", tp.FISH_CDA_M2, round(float(cfg["body.axial_cda"]) + FOIL_PROFILE_CDA_M2, 4)),
+]
+# The fish's tow point relative to its CG, from the as-built geometry.
+sys.path.insert(0, str(ROOT / "Simulator" / "analysis"))
+import sweep  # noqa: E402
+_, geo = sweep._asbuilt_sets(sweep.ASBUILT_3DEC)
+PAIRS += [
+    ("tow point ahead of the fish's CG (m)", tp.TOW_POINT_TO_BODY_M, round(geo["tow_ahead_of_cg_mm"] / 1000, 2)),
+    ("tow point above the fish's CG (m)", tp.FISH_TOW_POINT_ABOVE_CG_M, round(geo["tow_above_cg_mm"] / 1000, 2)),
 ]
 failures = []
 for label, app, sim in PAIRS:

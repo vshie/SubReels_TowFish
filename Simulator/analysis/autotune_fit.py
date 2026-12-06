@@ -40,7 +40,7 @@ PARAMS = [
     ("wings.deflection_per_us", "scale", 1.0, 0.9, 1.1),
     ("foil.stall_alpha", "set", 12.0, 9.0, 16.0),
     # 4 Dec: every field fit wanted ~2.2 (unfaired, possibly strumming tether).
-    ("cable.cd_normal", "set", 1.2, 1.0, 3.0),
+    ("cable.cd_normal", "set", None, 1.0, 3.0),
     ("buoyancy.extra_volume", "set", 0.0, -150.0, 150.0),
     # CG height. Open-loop servo replay cannot go much higher: the replayed
     # wings do not correct roll, so a model CG above its CB rolls over and

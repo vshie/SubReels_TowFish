@@ -102,8 +102,12 @@ wings:
   port_sign:      {value: -1.0, status: log-inferred, source: "SERVO5 PWM down -> port nose-up -> more lift"}
   stbd_servo:     {value: 6, status: log-inferred, source: "analysis/servo_map.py; owner to confirm (open item 4)"}
   stbd_sign:      {value: 1.0, status: log-inferred, source: "SERVO6 PWM up -> stbd nose-up -> more lift"}
-  deflection_per_us: {value: 0.09, units: deg/us, status: measured, bounds: [0.04, 0.15],
-                   source: "owner bench 2 Dec 2026: port 0.0904, stbd 0.0896 deg/us, level at 1497 us, linear to +/-34 deg (5 points per wing, rms 1-2 deg)"}
+  # Effective travel at sea, under load. The bench (2 Dec, unloaded) measured
+  # 0.090 deg/us (port 0.0904, stbd 0.0896, level at 1497 us, linear to +/-34
+  # deg); the 4 Dec sea trial fits 47 % of that (servo give against the
+  # hydrodynamic load). Fitted together with cable.cd_normal (r = 0.97).
+  deflection_per_us: {value: 0.042, units: deg/us, status: log-inferred, bounds: [0.02, 0.15],
+                   source: "4 Dec run 2 calibration H9 (runs/calib_4dec/H9): 0.467 x bench 0.090; with the sea-trial CG trim this re-flies run 2 at 0.68 m depth rms (model C1)"}
   deflection_limit: {value: 45.0, units: deg, status: ASSUMED, bounds: [20.0, 60.0], source: "open item 4"}
   servo_rate:     {value: 300.0, units: deg/s, status: ASSUMED, bounds: [150.0, 600.0],
                    source: "typical submersible servo, ~0.2 s/60 deg"}
@@ -155,8 +159,8 @@ body:
     source: "geometry report 3 extents; cd_cross literature (cylinder ~1.0, sharp-edged ~1.2)"
   # Axial drag not carried by the foils: the report's 5.9 N at 1 m/s total minus
   # the foils' profile drag at zero lift (~0.6 N).
-  axial_cda:      {value: 0.0103, units: m^2, status: estimate, bounds: [0.007, 0.014],
-                   source: "geometry report 2.5: 5.9 N @1 m/s -> CdA 0.0115, less foil cd0*S"}
+  axial_cda:      {value: 0.0081, units: m^2, status: log-inferred, bounds: [0.005, 0.014],
+                   source: "4 Dec run 2 calibration H9: x0.79 of the geometry report's 0.0103 (5.9 N @1 m/s -> CdA 0.0115, less foil cd0*S 0.0012)"}
   axial_center_y: {value: 30.0, units: mm, status: estimate, source: "clamp/dome dominated (report 2.5)"}
   # Scales every element's cd_cross, including the ones the as-built geometry
   # adds (spine tubes, couplers, floats). 1.0 = literature. See flat_plate_cd90
@@ -184,8 +188,8 @@ cable:
   # Only for model: spring (the original numerical model, kept for A/B runs).
   ea:             {value: 5000.0, units: N, status: estimate, source: "numerical; spring model only"}
   damping_ratio:  {value: 0.5, status: estimate, source: "numerical axial damping; spring model only"}
-  cd_normal:      {value: 1.2, status: literature, bounds: [1.2, 1.8],
-                   source: "cylinder cross-flow, Re ~7500 at 1 m/s (subcritical, roughness minor); strumming raises toward 1.5-2 (Blevins)"}
+  cd_normal:      {value: 1.46, status: log-inferred, bounds: [1.0, 3.0],
+                   source: "4 Dec run 2 calibration H9: 1.46 (fits 1.37-1.46 with the wings free; trades against wing travel, r = 0.97). Literature: cylinder cross-flow 1.2 at Re ~7500, strumming raises toward 1.5-2 (Blevins). Mirrored in app/towed_position.py TETHER_CN"}
   cd_tangent:     {value: 0.02, status: literature, source: "skin friction on pi*d, rough jacket"}
   boat_attach_height: {value: 0.1, units: m, status: ASSUMED, source: "tow point on the BlueBoat above the waterline"}
 
