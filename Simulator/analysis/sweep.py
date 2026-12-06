@@ -1508,6 +1508,12 @@ ASBUILT_3DEC = {
     "ballast2": {"mass_kg": 0.200, "x": -86.0, "volume_cm3": 200 / 11.34},    # lead, stacked ~20 mm lower
     "tubes": [{"y": -85.3 - 25.4 + 977.9 - 88.0 * (i + 0.5), "x": 115.21 - 25.0,
                "mass_kg": 0.0377, "volume_cm3": 84.7} for i in range(2)],
+    # Fore-aft trim from the 4 Dec sea trial: the fish rests +3.5..4.2 deg
+    # nose-up in seawater (run 1 22:39-22:41 at the surface; +3.9 deg in the
+    # 23:38:47 free rise). The bench balance point puts the model at -2.3 deg;
+    # moving the CG 2.0 mm along the spine (+y) gives +3.7 floating, +4.2
+    # rising. Within a balance point's measurement error.
+    "cg_y_trim_mm": 2.0,
 }
 
 
@@ -1582,6 +1588,10 @@ def _asbuilt_sets(mods=None):
         for name, x, y in (("mount_ballast2", b["x"] + 10.0, a["ballast_y"]), ("mount_floats", 90.2, ty)):
             comps.append({"name": name, "mass": round(rest / 2, 4), "pos": [x, round(y, 2), 0.0], "shape": "point"})
     m = sum(c["mass"] for c in comps)
+    trim = float((mods or {}).get("cg_y_trim_mm", 0.0))
+    if trim:
+        # Move the housing (the solved mass) so the whole CG shifts by trim.
+        h["pos"] = [h["pos"][0], round(h["pos"][1] + trim * m / h["mass"], 2), h["pos"][2]]
     cg_x = sum(c["mass"] * c["pos"][0] for c in comps) / m
     cg_y = sum(c["mass"] * c["pos"][1] for c in comps) / m
     vol_t = vol0 + sum(v for v, _ in parts)

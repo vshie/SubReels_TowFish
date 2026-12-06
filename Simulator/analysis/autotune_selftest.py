@@ -31,6 +31,54 @@ TRUTH = {"body.axial_cda": 1.3, "wings.deflection_per_us": 0.95, "pitch_offset_d
 # off). It needs a replay that holds roll, or the closed-loop pass.
 
 
+# The calibration study's question: with lines run both ways, can the fit
+# tell a water current from tether drag and wing gain? Seeded inside bounds;
+# the heading residual carries the cross-current (crab).
+TRUTH_CURRENT = {"current_n": 0.12, "current_e": -0.08, "cable.cd_normal": 1.9,
+                 "wings.deflection_per_us": 0.95}
+
+
+def _reversed(track):
+    import dataclasses
+    return dataclasses.replace(track, n=2 * track.n[0] - track.n, e=2 * track.e[0] - track.e,
+                               vn=-track.vn, ve=-track.ve, heading0_deg=(track.heading0_deg + 180) % 360)
+
+
+def current_case(ts, track, servos, base_ov, base_cfg, names) -> bool:
+    print("current, tether drag and wing gain, lines both ways:")
+    x_true = af.start_vector(base_cfg)
+    for k, v in TRUTH_CURRENT.items():
+        x_true[names.index(k)] = v
+    ov_true, off_true = af.overrides_for(base_ov, base_cfg, x_true)
+    segs, logged = [], []
+    for tr in (track, _reversed(track)):
+        for a, b in ((50, 120), (190, 265)):
+            seg = {"t0b": ts + a, "t1b": ts + b, "depth0": 4.0, "track": tr,
+                   "obs": ("depth", "pitch", "roll", "yaw")}
+            r = replay({k: v for k, v in ov_true.items() if k != "_obs"}, tr, servos, seg["t0b"], seg["t1b"],
+                       4.0, settle_s=15.0, dt=0.02, sample_s=1.0 / af.SAMPLE_HZ)
+            tt = np.arange(seg["t0b"], seg["t1b"], 1.0 / af.SAMPLE_HZ)
+            yaw = np.degrees(np.unwrap(np.radians(r["yaw"])))
+            logged.append({"t": tt, "depth": np.interp(tt, r["t"], r["depth"]),
+                           "pitch": np.interp(tt, r["t"], r["pitch"]) + off_true,
+                           "roll": np.interp(tt, r["t"], r["roll"]),
+                           "yaw": np.interp(tt, r["t"], yaw) % 360})
+            segs.append(seg)
+    free = [names.index(k) for k in TRUTH_CURRENT]
+    prob = af.Problem(base_ov, base_cfg, segs, track, servos, logged, 15.0, 0.02, 4, free)
+    res = af.fit(prob, max_nfev=30)
+    ok = True
+    for i, v, s in zip(free, res["x"], res["sigma"]):
+        want = TRUTH_CURRENT[names[i]]
+        tol = max(3 * s if np.isfinite(s) else 0, 0.05 * abs(want), 0.02)
+        good = abs(v - want) <= tol
+        ok &= good
+        print(f"  {'ok  ' if good else 'FAIL'} {names[i]}: fitted {v:.3f} +- {s:.3f}, true {want}")
+    print(f"residual rms {res['rms0']:.2f} -> {res['rms']:.3f} in {res['nfev']} evaluations; "
+          f"condition {res['identifiability']['condition']}")
+    return ok
+
+
 def main() -> int:
     off = utc_offset(load_boat())
     ts = parse_time("10:31:30", off)
@@ -45,7 +93,7 @@ def main() -> int:
     servos = Servos(t, 1500 + coll, 1500 - coll)
     base_ov, base_cfg = af.base_config("asbuilt", 20.0)
     names = [p[0] for p in af.PARAMS]
-    x_true = np.array([p[2] for p in af.PARAMS], dtype=float)
+    x_true = af.start_vector(base_cfg)
     for k, v in TRUTH.items():
         x_true[names.index(k)] = v
     ov_true, off_true = af.overrides_for(base_ov, base_cfg, x_true)
@@ -70,6 +118,7 @@ def main() -> int:
         ok &= good
         print(f"  {'ok  ' if good else 'FAIL'} {names[i]}: fitted {v:.3f} +- {s:.3f}, true {want}")
     print(f"residual rms {res['rms0']:.2f} -> {res['rms']:.3f} in {res['nfev']} evaluations")
+    ok &= current_case(ts, track, servos, base_ov, base_cfg, names)
     print("self-test passed" if ok else "self-test FAILED")
     return 0 if ok else 1
 

@@ -232,6 +232,9 @@ def main(argv=None) -> int:
                     help="boat track through this Cockpit mission's waypoints (an autotune "
                          "mission from tools/autotune_missions.py, with its summary.json beside it)")
     ap.add_argument("--mission-speed", type=float, default=1.0, help="with --mission: m/s")
+    ap.add_argument("--logged-track", action="store_true",
+                    help="with --mission: keep the boat's logged track (a field day re-flown) and use "
+                         "the mission only for the card schedule")
     ap.add_argument("--autotune", action="store_true",
                     help="with --mission and --extension: run the autotune calibration session, "
                          "cards started by tools/autotune_supervisor.CardScheduler")
@@ -297,6 +300,7 @@ def main(argv=None) -> int:
         sys.path.insert(0, os.environ.get("TOWSIM_TOOLS_DIR", str(ROOT.parent / "tools")))
         from autotune_supervisor import load_lines
         mission_lines = load_lines(args.mission.parent / "summary.json")
+    if args.mission and not args.logged_track:
         pts = [p for line in mission_lines for p in line]
         slow = None
         if args.slow:

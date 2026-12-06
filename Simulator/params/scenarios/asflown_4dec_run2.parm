@@ -1,0 +1,11 @@
+# The fish as flown in run 2 of the 4 Dec sea trial: the extension's managed
+# set (softer vertical controller, 40/30 caps, roll angle P 1.5) and the wing
+# output range narrowed to 1200-1800 after run 1's brown-out.
+ATC_ANG_RLL_P,1.5
+PILOT_SPEED_UP,40
+PILOT_SPEED_DN,30
+PSC_D_VEL_P,4
+PSC_D_ACC_P,0.03
+PSC_D_POS_P,0.5
+MOT_PWM_MIN,1200
+MOT_PWM_MAX,1800

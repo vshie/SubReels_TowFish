@@ -132,7 +132,12 @@ foil:
                    source: "18.5 % thick section at Re ~2e5"}
   cd0:            {value: 0.02, status: literature, bounds: [0.012, 0.04], source: "thick section, low Re"}
   oswald:         {value: 0.8, status: literature, source: "planar wing"}
-  flat_plate_cd90: {value: 1.98, status: literature, source: "flat plate normal to flow"}
+  # 4 Dec slack-tether rise (23:38:47) fitted a 0.60 scale on all cross-flow
+  # drag, but closed-loop re-flies of run 2 matched depth and the turns better
+  # with the literature value (model C1, 5 Dec); the free rise is then ~25 %
+  # slow. Kept at literature until the wing/tail and body parts are fitted apart.
+  flat_plate_cd90: {value: 1.98, status: literature, bounds: [1.1, 1.98],
+                    source: "flat plate normal to flow; slack-rise fit wanted x0.6 (runs/calib_4dec/S3_d), not adopted (C1 better closed-loop)"}
   stall_blend:    {value: 0.035, units: rad, status: literature, source: "width of attached->separated blend"}
   # Effective aspect ratios for the finite-span lift slope a = 2*pi*AR/(AR+2).
   ar_wing:        {value: 3.8, status: estimate, source: "503 mm tip-to-tip span^2 / 666 cm^2 area"}
@@ -153,6 +158,11 @@ body:
   axial_cda:      {value: 0.0103, units: m^2, status: estimate, bounds: [0.007, 0.014],
                    source: "geometry report 2.5: 5.9 N @1 m/s -> CdA 0.0115, less foil cd0*S"}
   axial_center_y: {value: 30.0, units: mm, status: estimate, source: "clamp/dome dominated (report 2.5)"}
+  # Scales every element's cd_cross, including the ones the as-built geometry
+  # adds (spine tubes, couplers, floats). 1.0 = literature. See flat_plate_cd90
+  # for the 4 Dec slack-rise evidence for ~0.6 and why it is not adopted.
+  cross_drag_scale: {value: 1.0, status: literature, bounds: [0.3, 1.0],
+                     source: "literature cd_cross; slack-rise fit wanted 0.60 (runs/calib_4dec/S3_d), C1 closed-loop better at 1.0"}
 
 added_mass:
   # Slender-body / strip estimates; computed in towsim/fish.py from the geometry
@@ -164,8 +174,9 @@ cable:
                    source: "owner, 5 Nov 2026: 8 m boat-to-towfish (was 20 m ASSUMED from the ~18 s turn lag)"}
   diameter:       {value: 7.5, units: mm, status: owner, source: "owner, 5 Nov 2026: Blue Robotics Fathom tether, rough polyurethane jacket"}
   linear_mass:    {value: 0.044, units: kg/m, status: derived, source: "neutral 7.5 mm cable: rho*pi*d^2/4"}
-  wet_weight:     {value: 0.0, units: N/m, status: literature, bounds: [-0.015, 0.05],
-                   source: "Blue Robotics: Fathom is neutral in fresh water (foam jacket); ~-0.011 N/m in salt"}
+  # Matches water.density (sea water): set 0.0 for a fresh-water run.
+  wet_weight:     {value: -0.011, units: N/m, status: literature, bounds: [-0.015, 0.05],
+                   source: "Blue Robotics: Fathom is neutral in fresh water (foam jacket); ~-0.011 N/m (buoyant) in salt. Set 5 Dec 2026 to match the sea-water default density"}
   segments:       {value: 8, status: literature, source: "lumped-mass resolution; 1 m segments keep the 1 ms step stable"}
   # Kevlar strength member: the tether does not stretch. Fixed-length links
   # carrying tension only, solved exactly each step (towsim/cable.py).

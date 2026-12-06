@@ -117,12 +117,16 @@ def build_geometry(cfg: Config, cg_mm: np.ndarray) -> tuple[Strips, Elements]:
     )
 
     eps = []
+    try:
+        xscale = float(cfg["body.cross_drag_scale"])
+    except KeyError:
+        xscale = 1.0
     for el in cfg["body.elements"]:
         segs = int(el["segments"])
         ys = np.linspace(el["y0"], el["y1"], segs + 1)
         for a, b in zip(ys[:-1], ys[1:]):
             eps.append(([el["x"], 0.5 * (a + b), el["z"]], (b - a) / 1000,
-                        el["width_h"] / 1000, el["width_v"] / 1000, el["cd_cross"]))
+                        el["width_h"] / 1000, el["width_v"] / 1000, el["cd_cross"] * xscale))
     elements = Elements(
         pos=step_to_body(np.array([e[0] for e in eps]), cg_mm),
         length=np.array([e[1] for e in eps]),
