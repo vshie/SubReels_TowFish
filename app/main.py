@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Mode state -- the recorder runs in exactly one mode at a time:
 #   "idle"       : nothing happening
-#   "video"      : RTSP H.264 RecordingSession is active
+#   "video"      : RTSP H.264/H.265 RecordingSession is active
 #   "timelapse"  : 2 Hz HTTP-snap TimelapseSession is active
 # Mode transitions go through _mode_lock so the Flask routes can never
 # leave the recorder in a half-started state across both modes.
@@ -139,11 +139,9 @@ sidecar_epoch = None
 # cheap bookkeeping section.
 _sidecar_lock = threading.RLock()
 
-# RTSP endpoint for the RadCam video stream. The camera was reconfigured
-# so ``stream_0`` now serves H.264 (was H.265) -- the H.264 path is the
-# only one ``_build_pipeline_description`` knows about. Variable name kept
-# generic (``RTSP_ENDPOINT``) so swapping the camera/codec in the future
-# only needs the parser/depayloader updated, not call sites.
+# RTSP endpoint for the RadCam video stream. ``stream_0`` serves H.264 or
+# H.265, whichever the camera is set to (4K Cam Manager); the recorder asks
+# the stream which one at the start of each session (_probe_rtsp_codec).
 RTSP_ENDPOINT = "rtsp://admin:blue@192.168.2.10:554/stream_0"
 
 # WebSocket server for Cockpit data lake variables
@@ -4127,11 +4125,14 @@ def _start_usb_health_watcher():
 #   via ``splitmuxsink`` so we never lose the previously-recorded data.
 #   Only the /stop Flask route ever sets the stop event -- everything
 #   else respawns.
-# * Codec is H.264 (was H.265): at 4K the H.265 RTSP path on this camera
-#   kept dropping at random large file sizes. H.264 over the same RTSP
-#   transport is markedly more stable end-to-end, at the cost of larger
-#   files. The user reconfigured the camera so ``stream_0`` now serves
-#   H.264.
+# * Codec is whatever the camera serves, H.264 or H.265, found by asking
+#   the stream (_probe_rtsp_codec). An earlier H.265 setup dropped the RTSP
+#   session at random large file sizes at 4K; with fragmented MP4 a drop now
+#   only starts a new part that plays, and the watchdog's restart count in
+#   /status shows whether H.265 drops more than H.264 did.
+# * Only the video stream is taken (rtspsrc ``select-stream``): the camera
+#   can also offer audio, and an audio pad left unlinked stops the pipeline
+#   ("Delayed linking failed", then "Internal data stream error").
 # * The 1-hour MPEG-TS PTS offset that breaks VLC playback comes from
 #   ``mpegtsmux`` reusing rtspsrc's first PTS. ``splitmuxsink`` opens a
 #   fresh muxer per fragment (PTS resets to zero) so every part plays
@@ -4168,6 +4169,69 @@ def _ensure_gst_init():
 #: muxer overhead so the active fragment can finalise before the cap hits.
 FAT32_MAX_PART_BYTES = int(3.5 * 1024 * 1024 * 1024)
 
+#: MP4 recordings are written as fragmented MP4: the header (``moov``) goes
+#: out first and a self-contained fragment every MP4_FRAGMENT_MS after it,
+#: so a part cut short by a watchdog restart, a Pi freeze or a power cut
+#: still plays up to its last fragment. A plain mp4mux writes its index only
+#: at a clean EOS; every part of the 4 Dec sea trial was left as a bare
+#: ``mdat`` no player would open. splitmuxsink on GStreamer 1.16 drops the
+#: muxer's fragmentation (tested on the fish, 4 Dec), so MP4 parts are one
+#: pipeline each: mp4mux straight into a filesink, and a new part is a new
+#: pipeline (a split costs the ~1-2 s the RTSP source takes to restart).
+MP4_FRAGMENT_MS = 1000
+
+
+def _mp4mux_can_fragment():
+    return _element_has_property("mp4mux", "fragment-duration")
+
+
+#: RTP depayloader and parser per video codec. Both muxers (mp4mux,
+#: mpegtsmux) take either codec.
+VIDEO_CODECS = {
+    "h264": ("rtph264depay", "h264parse"),
+    "h265": ("rtph265depay", "h265parse"),
+}
+#: Used when the stream can't be asked (camera slow to answer): the
+#: camera's current setting, H.265 since 5 Dec 2026.
+DEFAULT_VIDEO_CODEC = "h265"
+_FFPROBE_CODECS = {"h264": "h264", "hevc": "h265", "h265": "h265"}
+_CODEC_PROBE_TIMEOUT_S = 10.0
+
+
+def _probe_rtsp_codec(rtsp_url, timeout_s=_CODEC_PROBE_TIMEOUT_S):
+    """The video codec ``rtsp_url`` serves: "h264", "h265", or None.
+
+    Asks the stream itself with ffprobe (already in the image for the
+    sidecar durations), over TCP so one lost UDP packet can't fail it.
+    None when ffprobe is missing, times out, or reports something else;
+    the caller then keeps its last known codec.
+    """
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-rtsp_transport", "tcp",
+             "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+             "-of", "csv=p=0", rtsp_url],
+            capture_output=True, text=True, timeout=timeout_s,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.warning("codec probe failed: %s", e)
+        return None
+    name = (out.stdout or "").strip().splitlines()
+    codec = _FFPROBE_CODECS.get(name[0].strip().lower()) if name else None
+    if codec is None:
+        logger.warning("codec probe: unrecognised answer rc=%s out=%r err=%r",
+                       out.returncode, out.stdout, (out.stderr or "")[-200:])
+    return codec
+
+
+def _rtsp_select_video(_src, _num, caps):
+    """rtspsrc ``select-stream``: take the video stream only, never audio."""
+    try:
+        media = caps.get_structure(0).get_string("media")
+    except Exception:
+        return True
+    return media is None or media == "video"
+
 _element_prop_cache = {}
 
 
@@ -4202,8 +4266,13 @@ def _element_has_property(factory_name, prop_name):
 
 
 def _build_pipeline_description(rtsp_url, container_fmt, proto,
-                                mux_name="muxsink", max_size_bytes=0):
-    """Build the gst-parse_launch description for one RTSP H.264 session.
+                                mux_name="muxsink", max_size_bytes=0,
+                                fragmented_mp4=False, codec="h264"):
+    """Build the gst-parse_launch description for one RTSP session.
+
+    ``codec`` ("h264" or "h265") picks the depayloader and parser; the rest
+    of the pipeline is the same for both. ``rtspsrc`` is named ``src`` so
+    the caller can restrict it to the video stream (_rtsp_select_video).
 
     Mirrors the hauv-v2 branch's RTSP recording pipeline (UDP transport,
     latency=5000, h264parse config-interval=-1, big leaky queue between
@@ -4211,12 +4280,10 @@ def _build_pipeline_description(rtsp_url, container_fmt, proto,
     ``splitmuxsink`` so the watchdog can roll a new on-disk part on each
     pipeline rebuild without losing what was already recorded.
 
-    Why we switched off H.265 here: at 4K bitrates the H.265 RTSP path
-    on this camera kept dropping at random large file sizes, which
-    forced a watchdog respawn and produced lots of short, unplayable
-    parts. H.264 over the same RTSP transport is markedly more stable
-    end-to-end at the cost of larger files. The user reconfigured the
-    camera so ``stream_0`` now serves H.264.
+    History: an earlier H.265 setup dropped the RTSP session at random
+    large file sizes at 4K, leaving short parts that wouldn't play. Parts
+    are now fragmented MP4, so a drop costs a second or two of video, not
+    the part.
 
     Per-fragment PTS reset by splitmuxsink also keeps VLC happy (the
     old single-mpegtsmux path produced a 1-hour PTS offset that broke
@@ -4226,6 +4293,11 @@ def _build_pipeline_description(rtsp_url, container_fmt, proto,
     a new part once the current file reaches the byte threshold. Used
     when the resolved target lives on a vfat USB stick to stay under
     the FAT32 4 GiB per-file cap.
+
+    ``fragmented_mp4`` (MP4 only) replaces the splitmuxsink with a
+    fragmenting ``mp4mux`` into a ``filesink`` named ``fsink`` whose
+    ``location`` the caller sets: one file per pipeline, playable however
+    it ends (see MP4_FRAGMENT_MS).
 
     Deliberately *no* ``stream-format`` capsfilter ahead of the muxer:
     the two containers disagree (``mp4mux`` only accepts ``avc``, while
@@ -4243,20 +4315,27 @@ def _build_pipeline_description(rtsp_url, container_fmt, proto,
     # GStreamer 1.20, and asking for it on 1.16 is a fatal parse error.
     # splitmuxsink still gates each fragment on a keyframe regardless, so
     # omitting it on older runtimes costs nothing at a file boundary.
-    depay = "rtph264depay"
-    if _element_has_property("rtph264depay", "wait-for-keyframe"):
+    depay_name, parse_name = VIDEO_CODECS.get(codec, VIDEO_CODECS["h264"])
+    depay = depay_name
+    if _element_has_property(depay_name, "wait-for-keyframe"):
         depay += " wait-for-keyframe=true"
-    return (
-        f"rtspsrc location={rtsp_url} latency=5000 "
+    head = (
+        f"rtspsrc name=src location={rtsp_url} latency=5000 "
         f"protocols={proto} retry=5 timeout=5000000 "
         f"! {depay} "
-        f"! h264parse config-interval=-1 "
+        f"! {parse_name} config-interval=-1 "
         # hauv-v2 leaky queue: absorbs RTSP jitter so a brief mux stall
         # never back-pressures the depayloader (which would otherwise
         # drop the RTP session). 30 s of headroom, no byte/buffer cap,
         # leak the oldest frames downstream if anything ever wedges.
         f"! queue max-size-time=30000000000 max-size-bytes=0 max-size-buffers=0 "
         f"leaky=downstream silent=true "
+    )
+    if fragmented_mp4 and container_fmt != "mpegts":
+        return (head + f"! mp4mux name={mux_name} fragment-duration={MP4_FRAGMENT_MS} "
+                f"! filesink name=fsink")
+    return (
+        head +
         f"! splitmuxsink name={mux_name} max-size-time=0 "
         f"max-size-bytes={int(max_size_bytes)} "
         f"muxer-factory={muxer_factory} send-keyframe-requests=true "
@@ -4392,6 +4471,15 @@ class RecordingSession:
         # "no extra label", which preserves the historical naming for
         # the manual /start path.
         self._next_label = None
+        # MP4 parts are fragmented, one pipeline per file (MP4_FRAGMENT_MS);
+        # a split is then a pipeline restart, requested through this flag.
+        self._fragmented = container_fmt != "mpegts" and _mp4mux_can_fragment()
+        self._split_requested = False
+        # Video codec, asked of the stream when the session starts and again
+        # after a failed pipeline (the camera may have been reconfigured),
+        # never on a planned split.
+        self.codec = None
+        self._probe_codec = True
         self.restart_count = 0
         self.last_pattern = None
         self.last_exit = None
@@ -4450,8 +4538,16 @@ class RecordingSession:
         with self._lock:
             self._next_label = label
             mux = self._muxsink
+            if self._fragmented and mux is not None:
+                self._split_requested = True
         if mux is None:
             return False
+        if self._fragmented:
+            # The watchdog ends this pipeline and the next one opens the
+            # labelled file (``_on_format_location`` reads the label).
+            self.split_count += 1
+            log_event("split_now", f"label={label}")
+            return True
         try:
             mux.emit("split-now")
             self.split_count += 1
@@ -4502,10 +4598,24 @@ class RecordingSession:
     # ------------------------------------------------------------------
     # Pipeline build / run
     # ------------------------------------------------------------------
+    def _resolve_codec(self):
+        if self._probe_codec:
+            self._probe_codec = False
+            found = _probe_rtsp_codec(self._rtsp_url)
+            if found:
+                if found != self.codec:
+                    log_event("video_codec", f"{found} part={self._current_part}")
+                self.codec = found
+            elif self.codec is None:
+                self.codec = DEFAULT_VIDEO_CODEC
+                log_event("video_codec", f"{self.codec} (default; probe failed)")
+        return self.codec or DEFAULT_VIDEO_CODEC
+
     def _build_pipeline(self):
         desc = _build_pipeline_description(
             self._rtsp_url, self._container_fmt, self._proto,
             max_size_bytes=(FAT32_MAX_PART_BYTES if self._fat_size_cap else 0),
+            fragmented_mp4=self._fragmented, codec=self._resolve_codec(),
         )
         logger.info("RECORD building pipeline part=%d: %s",
                     self._current_part, desc)
@@ -4514,8 +4624,17 @@ class RecordingSession:
             raise RuntimeError("Gst.parse_launch returned non-pipeline")
         muxsink = pipeline.get_by_name("muxsink")
         if muxsink is None:
-            raise RuntimeError("splitmuxsink 'muxsink' not found in pipeline")
-        muxsink.connect("format-location", self._on_format_location)
+            raise RuntimeError("muxer 'muxsink' not found in pipeline")
+        src = pipeline.get_by_name("src")
+        if src is not None:
+            src.connect("select-stream", _rtsp_select_video)
+        if self._fragmented:
+            fsink = pipeline.get_by_name("fsink")
+            if fsink is None:
+                raise RuntimeError("filesink 'fsink' not found in pipeline")
+            fsink.set_property("location", self._on_format_location(None, 0))
+        else:
+            muxsink.connect("format-location", self._on_format_location)
         with self._lock:
             self._pipeline = pipeline
             self._muxsink = muxsink
@@ -4548,6 +4667,11 @@ class RecordingSession:
         stall_polls = 0
         try:
             while not self._stop_event.is_set():
+                if self._split_requested:
+                    with self._lock:
+                        self._split_requested = False
+                    exit_reason = "split"
+                    break
                 msg = bus.timed_pop_filtered(
                     0, Gst.MessageType.ERROR | Gst.MessageType.EOS
                     | Gst.MessageType.WARNING,
@@ -4586,6 +4710,10 @@ class RecordingSession:
                     cur_path = self.last_pattern
                     if cur_path and os.path.exists(cur_path):
                         cur_size = os.path.getsize(cur_path)
+                        if (self._fragmented and self._fat_size_cap
+                                and cur_size >= FAT32_MAX_PART_BYTES):
+                            exit_reason = "split"         # FAT32 4 GiB cap
+                            break
                         if last_size > 0 and cur_size == last_size:
                             stall_polls += 1
                             self.file_stalls += 1
@@ -4709,6 +4837,11 @@ class RecordingSession:
                 log_event("recording_stopped",
                           f"part={self._current_part} reason={exit_reason}")
                 break
+            if exit_reason == "split":
+                # A planned new part (fragmented MP4): not a failure, no backoff.
+                log_event("part_split", f"part={self._current_part}")
+                self._current_part += 1
+                continue
             logger.warning(
                 "RECORD pipeline part=%d exited reason=%s runtime=%.1fs - restarting",
                 self._current_part, exit_reason, runtime_s,
@@ -4717,6 +4850,7 @@ class RecordingSession:
                       f"part={self._current_part} reason={exit_reason} "
                       f"runtime_s={runtime_s:.1f}")
             self.restart_count += 1
+            self._probe_codec = True
             if runtime_s >= _MIN_GOOD_RUNTIME_S:
                 backoff = _RESTART_BACKOFF_S
             else:
@@ -9681,7 +9815,7 @@ def optics_awb():
 
 @app.route('/start', methods=['GET'])
 def start():
-    """Start an H.264 recording session.
+    """Start an RTSP (H.264 or H.265) recording session.
 
     Mutually exclusive with timelapse and transect modes. The actual
     GStreamer pipeline lives in a background ``RecordingSession``
@@ -9800,6 +9934,7 @@ def get_status():
         gst_warnings = sess.gst_warnings if sess else 0
         file_stalls = sess.file_stalls if sess else 0
         restarts = sess.restart_count if sess else 0
+        video_codec = sess.codec if sess else None
         last_exit = sess.last_exit if sess else None
         current_part_path = sess.last_pattern if sess else None
 
@@ -9880,6 +10015,7 @@ def get_status():
             "current_part": (os.path.basename(current_part_path)
                               if current_part_path else None),
             "restarts": restarts,
+            "video_codec": video_codec,
             "last_exit": last_exit,
             # disk_free_mb tracks the active recording target so the UI
             # warns based on whichever drive the operator is actually
