@@ -1481,10 +1481,8 @@ $('arTwistResetBtn').addEventListener('click', () => {
     }
 });
 
-// Towfish position model (tether length + chain model through turns) and
-// the transect spacing check against the simulated minimum for the tether.
-const SPACING_SRC = { operator: 'set', mission: 'mission', flown: 'flown' };
-function renderFishPosition(tp, sp) {
+// Towfish position model (tether length + chain model through turns).
+function renderFishPosition(tp) {
     const pill = $('posState');
     const hint = $('posHint');
     pill.className = 'aux';
@@ -1500,19 +1498,11 @@ function renderFishPosition(tp, sp) {
             ? 'Enter TETHER LENGTH on the setup page to use the tether model.'
             : `Tether model waiting: ${tp.reason || 'no data'}; static offset in use.`);
     } else {
-        pill.textContent = tp.slack ? 'SLACK' : tp.turning ? 'TURN' : 'MODEL';
-        pill.classList.add(tp.slack || tp.turning ? 'waiting' : 'idle');
-        parts.push(`Layback ${Number(tp.layback_m).toFixed(1)} m, ±${Number(tp.uncertainty_m).toFixed(1)} m`
-                   + (tp.slack ? ' (tether slack)' : tp.turning ? ' (turning)' : '') + '.');
-    }
-    if (sp.spacing_m != null) {
-        let s = `Lines ${Number(sp.spacing_m).toFixed(0)} m (${SPACING_SRC[sp.source] || sp.source})`;
-        if (sp.below_minimum) s += `: tighter than ${sp.recommended_min_m} m for this tether, expect a wobble in each turn.`;
-        else s += '.';
-        parts.push(s);
+        pill.textContent = 'MODEL';
+        pill.classList.add('idle');
+        parts.push(`Layback ${Number(tp.layback_m).toFixed(1)} m, ±${Number(tp.uncertainty_m).toFixed(1)} m.`);
     }
     hint.textContent = parts.join(' ');
-    hint.classList.toggle('warn', !!sp.below_minimum);
 }
 
 function renderAutoRight(ar) {
@@ -1549,9 +1539,6 @@ function renderAutoRight(ar) {
         text = `Upright: ALT_HOLD, descending to ${to} (turn-entry depth)${why}. Operator input cancels.`;
     } else if (last) {
         text = last;
-    }
-    if (Math.abs(twist) >= 1) {
-        text = `${text ? text + ' ' : ''}Tether has ${Math.abs(twist).toFixed(1)} turns of twist.`;
     }
     hint.textContent = text;
     hint.style.display = text ? '' : 'none';
@@ -1601,7 +1588,6 @@ const AR_OUTCOMES = {
 // ever block *down*; nothing in SURF TRACK climbs on attitude.
 const SURF_DOWN_GATES = {
     'too_slow_to_dive': 'boat too slow',
-    'down_stall':       'dive stalled',
     'wings_saturated':  'wings at full down',
     'roll_dive_block':  'fish rolled',
 };
@@ -2049,7 +2035,7 @@ async function pollStatus() {
             surfHintEl.textContent = `Dives blocked: ${gate}. ${surfHintEl.textContent}`;
         }
         renderAutoRight(data.autoright || {});
-        renderFishPosition(data.towed_position || {}, data.transect_spacing || {});
+        renderFishPosition(data.towed_position || {});
         surfHintEl.style.display = showHint ? '' : 'none';
 
         // Rec lamp

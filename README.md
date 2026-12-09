@@ -124,15 +124,20 @@ Planned work:
   delay from now — the fish starts moving before the terrain change arrives.
   Inside a configurable deadband it releases RC3 and lets the autopilot's
   own ALT_HOLD keep the fish put. When the sonar loses bottom lock, the boat
-  drifts, the fish is at the surface or the autopilot leaves ALT_HOLD, the
-  loop cleanly hands the stick back to ALT_HOLD until the conditions clear
-  for a full 2 s. Operator UP/DOWN always wins outright: a hold briefly
+  drifts or the autopilot leaves ALT_HOLD, the loop cleanly hands the stick
+  back to ALT_HOLD until the conditions clear for a full 2 s.
+  - **Shallow water and the surface.** Where the bottom is too shallow for
+    the target altitude, the loop climbs the fish to the surface and holds it
+    there. It dives again as soon as the bottom ahead allows a depth of at
+    least 0.8 m, however the fish came to be at the surface (a shallow patch,
+    a slack tether in a turn, an overshoot). Operator UP/DOWN always wins outright: a hold briefly
   suspends the loop rather than disengaging it, so a brushed touchscreen
   button cannot silently kill the mode mid-survey.
   - **Dive gates, never a climb.** Attitude never makes the loop command up.
-    A slow boat, a stalled dive, wings at their down limit (SERVO5/6
-    collective) or more than 35° of roll each refuse *down* commands and pin
-    the commanded depth to the fish until they clear. Pitch drives no
+    A slow boat, wings at their down limit (SERVO5/6 collective) or more
+    than 35° of roll each refuse *down* commands and pin the commanded depth
+    to the fish until they clear. There is no stall gate: it froze descents
+    that were merely slow. Pitch drives no
     decision: the fish tows nose-down and dives steeper, so no pitch limit
     separates trouble from normal flight.
   - **Auto-righting** (its own toggle; runs in ALT_HOLD whether or not

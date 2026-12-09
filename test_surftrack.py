@@ -319,10 +319,11 @@ drive(ctrl, fish_depth=None)
 check("no depth -> 'no_depth'", ctrl.state == "holding"
       and ctrl.hold_reason == "no_depth")
 
-# fish_depth <= SURF_SURFACE_DEPTH_M
-ctrl = fresh_controller()
+# fish_depth <= SURF_SURFACE_DEPTH_M over a bottom too shallow to track
+# below the surface (3.0 m bottom, 4 m target altitude)
+ctrl = fresh_controller(FakeSonar(latest=(3.0, 0.5)))
 drive(ctrl, fish_depth=0.3)
-check("at surface -> 'at_surface'", ctrl.state == "holding"
+check("at surface over shallow water -> 'at_surface'", ctrl.state == "holding"
       and ctrl.hold_reason == "at_surface")
 
 # disarmed
@@ -605,29 +606,26 @@ check("down allowed at 200 us collective",
 check("disarmed zero outputs read as unknown, not neutral",
       main._wing_collective_us({"servo5_raw": 0, "servo6_raw": 0}) is None)
 
-print("\ndive gate: a stall blocks down for the holdoff, never climbs")
+print("\nno stall gate: a slow descent keeps its down command")
+# Removed 8 Dec 2026: the stall gate froze the descent for 10 s whenever
+# 8 s of down command gained under 0.2 m, and tripped ~20 times at sea on
+# a fish being nudged onto its target.
+check("the stall gate is gone",
+      not hasattr(main, "SURF_STALL_WINDOW_S") and not hasattr(main, "SURF_DOWN_HOLDOFF_S")
+      and not hasattr(main.SurfTrackController, "_check_stall_locked"))
 ctrl = fresh_controller(FakeSonar(latest=(20.0, 0.5)))
 ctrl._target_depth_m = 15.0
 ctrl._raw_target_depth_m = 15.0
 t = 1000.0
 calls_all = []
-# Commanding down for longer than the stall window without gaining depth.
-while t <= 1000.0 + main.SURF_STALL_WINDOW_S + 1.0:
+while t <= 1030.0:                 # 30 s of down command, no depth gained
     calls_all += drive(ctrl, fish_depth=5.0, now=t)
     t += 0.5
-check("stall arms the down holdoff",
-      ctrl._down_holdoff_until is not None
-      and ctrl._down_holdoff_until > t - 0.5,
-      f"got {ctrl._down_holdoff_until}")
-calls = drive(ctrl, fish_depth=5.0, now=t)
-check("gate is down_stall during the holdoff",
-      ctrl._last_down_gate_reason == "down_stall",
+check("down commanded throughout 30 s without gaining depth",
+      calls_all and all(c[0] == "down" for c in calls_all[-10:]), f"got {calls_all[-3:]}")
+check("no gate refused it", ctrl._last_down_gate_reason is None,
       f"got {ctrl._last_down_gate_reason}")
-check("no up command from a stall",
-      not any(c[0] == "up" for c in calls_all + calls))
-calls = drive(ctrl, fish_depth=5.0, now=t + main.SURF_DOWN_HOLDOFF_S + 1.0)
-check("down allowed again after the holdoff",
-      any(c[0] == "down" for c in calls), f"got {calls}")
+check("and nothing commanded up", not any(c[0] == "up" for c in calls_all))
 
 # ---------------------------------------------------------------------------
 # Auto-righting hand-off (the drill itself is in test_autoright.py)
@@ -737,12 +735,38 @@ check("resumes tracking once the bottom deepens",
       ctrl.state == "tracking", f"got {ctrl.state}/{ctrl.hold_reason}")
 check("and commands down", any(c[0] == "down" for c in calls), f"got {calls}")
 
+# A fish that surfaced by itself (a turn, a slack tether, an overshoot)
+# over water deep enough to track in dives again: 8 Dec 2026 it waited
+# 90 s at the surface at full tow speed.
 sonar = FakeSonar(latest=(6.0, 0.2))
 ctrl = fresh_controller(sonar)
 drive(ctrl, fish_depth=0.4, sonar=sonar, now=3100.0)
-drive(ctrl, fish_depth=0.4, sonar=sonar, now=3105.0)
-check("a fish SURF TRACK did not park still holds at the surface",
-      ctrl.hold_reason == "at_surface", f"got {ctrl.hold_reason}")
+calls = drive(ctrl, fish_depth=0.4, sonar=sonar,
+              now=3100.0 + main.SURF_RESUME_DEBOUNCE_S + 0.1)
+check("a fish that surfaced by itself over deep water dives again",
+      ctrl.state == "tracking" and any(c[0] == "down" for c in calls),
+      f"got {ctrl.state}/{ctrl.hold_reason} {calls}")
+
+# The 8 Dec case: commanded just above the surface line over a 3.6 m
+# bottom (target 3 m), the fish overshoots to the surface, then the
+# bottom deepens to 5.6 m.
+main.surf_target_altitude_m = 3.0
+sonar = FakeSonar(latest=(3.6, 0.2))
+ctrl = fresh_controller(sonar)
+main.surf_target_altitude_m = 3.0
+drive(ctrl, fish_depth=1.0, sonar=sonar, now=3200.0)
+drive(ctrl, fish_depth=0.3, sonar=sonar, now=3201.0)
+drive(ctrl, fish_depth=0.3, sonar=sonar, now=3204.0)
+check("overshot to the surface over 3.6 m: holds while too shallow",
+      ctrl.hold_reason == "at_surface", f"got {ctrl.state}/{ctrl.hold_reason}")
+sonar._latest = (5.6, 0.2)
+drive(ctrl, fish_depth=0.3, sonar=sonar, now=3205.0)
+calls = drive(ctrl, fish_depth=0.3, sonar=sonar,
+              now=3205.0 + main.SURF_RESUME_DEBOUNCE_S + 0.1)
+check("and dives again once the bottom deepens to 5.6 m",
+      ctrl.state == "tracking" and any(c[0] == "down" for c in calls),
+      f"got {ctrl.state}/{ctrl.hold_reason} {calls}")
+main.surf_target_altitude_m = 4.0
 
 main.surf_resume_from_surface = False
 sonar = FakeSonar(latest=(3.0, 0.2))
@@ -754,6 +778,36 @@ drive(ctrl, fish_depth=0.4, sonar=sonar, now=3010.0)
 check("switch off: holds at the surface as before",
       ctrl.hold_reason == "at_surface", f"got {ctrl.hold_reason}")
 restore_switches()
+
+
+print("\nshallow patch: climb to the surface, hold, dive again when it deepens")
+# Target 4 m above the bottom. Over 7 m of water the fish tracks at 3 m;
+# the bottom shoals to 3 m (no room below the surface for 4 m of
+# clearance), so the loop climbs and holds the fish at the surface; the
+# bottom deepens to 7 m again and the loop dives back down.
+sonar = FakeSonar(latest=(7.0, 0.2))
+ctrl = fresh_controller(sonar)
+drive(ctrl, fish_depth=3.0, sonar=sonar, now=4000.0)
+check("over 7 m: commanded depth 3 m", abs(ctrl._target_depth_m - 3.0) < 0.6,
+      f"got {ctrl._target_depth_m}")
+sonar._latest = (3.0, 0.2)
+calls = []
+for k in range(1, 30):
+    calls += drive(ctrl, fish_depth=3.0, sonar=sonar, now=4000.0 + k * 0.5)
+check("bottom shoals to 3 m: commands up", any(c[0] == "up" for c in calls), f"got {calls[-3:]}")
+check("toward the surface line", abs(ctrl._raw_target_depth_m - main.SURF_SURFACE_DEPTH_M) < 1e-6,
+      f"got {ctrl._raw_target_depth_m}")
+drive(ctrl, fish_depth=0.3, sonar=sonar, now=4020.0)
+calls = drive(ctrl, fish_depth=0.3, sonar=sonar, now=4025.0)
+check("at the surface over the shoal: holds, no down command",
+      ctrl.hold_reason == "at_surface" and not any(c[0] == "down" for c in calls),
+      f"got {ctrl.state}/{ctrl.hold_reason} {calls}")
+sonar._latest = (7.0, 0.2)
+drive(ctrl, fish_depth=0.3, sonar=sonar, now=4026.0)
+calls = drive(ctrl, fish_depth=0.3, sonar=sonar, now=4026.0 + main.SURF_RESUME_DEBOUNCE_S + 0.1)
+check("bottom deepens to 7 m: dives again",
+      ctrl.state == "tracking" and any(c[0] == "down" for c in calls),
+      f"got {ctrl.state}/{ctrl.hold_reason} {calls}")
 
 
 class AheadSonar(FakeSonar):

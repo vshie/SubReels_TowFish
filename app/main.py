@@ -416,13 +416,11 @@ SURF_MIN_DOWN_SPEED_MS = 0.7
 # dives reach -25..-38 deg, so no pitch limit separates trouble from
 # normal flight.
 #
-# Continuous down-command with less than this many metres of gain
-# counts as a stall (the wings fighting drag they cannot win).
-SURF_STALL_WINDOW_S = 8.0
-SURF_STALL_MIN_GAIN_M = 0.2
-# After a stall, refuse down commands for this long so the loop does not
-# immediately ask for the depth that just stalled it.
-SURF_DOWN_HOLDOFF_S = 10.0
+# There is no stall gate (removed 8 Dec 2026). It refused down commands
+# for 10 s whenever 8 s of down command gained under 0.2 m, and on 8 Dec
+# it tripped ~20 times on a fish being nudged the last few tenths onto
+# its target, wings barely loaded (+12..+108 us), freezing the descent
+# and leaving the fish ~0.6 m above its target altitude.
 # Above this roll, refuse down. ALT_HOLD's "down" wing collective is what
 # turned every 4 Nov turn into a climb: once the fish rolls, that force
 # points sideways and then up.
@@ -547,6 +545,8 @@ AUTORIGHT_BIN_STATE_CODES = {"disabled": 0, "idle": 0, "waiting": 1,
 # NAMED_VALUE_FLOAT (logged as NVAL), so a log review does not depend on
 # the extension's CSV. Codes are stable -- tools read them back.
 SURF_BIN_STATE_CODES = {"disabled": 0, "tracking": 1, "holding": 2}
+# Code 2 was "down_stall" (the stall gate, removed 8 Dec 2026): kept
+# reserved so older logs still read back.
 SURF_BIN_GATE_CODES = {None: 0, "too_slow_to_dive": 1, "down_stall": 2,
                        "wings_saturated": 3, "roll_dive_block": 4}
 # Manual UP/DOWN wins outright: on each operator input the surf-track
@@ -576,13 +576,17 @@ surf_lookahead = "shallowest"
 # Extra seconds of history beyond the tow delay, covering the position
 # model's along-path error and the fish's own length.
 SURF_LOOKAHEAD_PAD_S = 2.0
-# Diving back from the surface: once SURF TRACK itself has climbed the
-# fish to the surface because the bottom was too shallow for the target
-# altitude, it resumes when the bottom ahead allows a commanded depth at
-# least this far below SURF_SURFACE_DEPTH_M. A fish that reached the
-# surface any other way still holds there for the operator. Without it
-# the fish left the surface after a shallow patch only if ALT_HOLD
-# happened to drift it below 0.5 m.
+# Diving back from the surface: with the fish at the surface, SURF TRACK
+# holds only while the bottom ahead is too shallow for the target
+# altitude, and resumes once it allows a commanded depth at least this
+# far below SURF_SURFACE_DEPTH_M -- however the fish got there. 8 Dec
+# 2026: the fish rose to the surface over a shallow patch (commanded
+# 0.54 m, just above the surface line), which did not count as SURF
+# TRACK parking it, so the loop waited 90 s at full tow speed over 5.6 m
+# of water until the operator pushed the fish down by hand. The other
+# hold conditions (armed, ALT_HOLD, fresh sonar, underway) still apply;
+# SURF TRACK never runs outside ALT_HOLD, so a MANUAL launch held at the
+# surface is unaffected.
 surf_resume_from_surface = True
 SURF_SURFACE_RESUME_MARGIN_M = 0.3
 # Stick mapping: ArduSub ignores RC3 within THR_DZ of 1500 (managed at
@@ -7590,15 +7594,6 @@ class SurfTrackController:
         self._hold_ok_since: float | None = None
         self._last_roll_deg: float | None = None
         self._last_pitch_deg: float | None = None  # logged only, never acted on
-        # Buffer of ``(monotonic_ts, fish_depth_m)`` samples for the
-        # down-stall detector -- only populated while the loop is
-        # actively commanding down.
-        self._stall_track: collections.deque = collections.deque()
-        # Monotonic time at which the loop last commanded ``down``;
-        # cleared on any release or up.
-        self._down_since: float | None = None
-        # After a stall, down commands are refused until this time.
-        self._down_holdoff_until: float | None = None
         # True once SURF TRACK has climbed the fish to the surface
         # because the terrain asked for less than SURF_SURFACE_DEPTH_M.
         self._parked_at_surface = False
@@ -7629,9 +7624,6 @@ class SurfTrackController:
             self._last_sounding_id = None
             self._last_tick_ts = None
             self._last_command = None
-            self._down_since = None
-            self._down_holdoff_until = None
-            self._stall_track.clear()
             self._last_down_gate_reason = None
             self._parked_at_surface = False
             self._note("enabled")
@@ -7673,9 +7665,6 @@ class SurfTrackController:
             self._target_depth_m = None
             self._last_sounding_id = None
             self._last_command = None
-            self._down_since = None
-            self._down_holdoff_until = None
-            self._stall_track.clear()
             self._last_down_gate_reason = None
             self._parked_at_surface = False
             self._note("disabled")
@@ -7810,8 +7799,6 @@ class SurfTrackController:
                 self._last_sounding_id = None
                 self._last_command = None
                 self._last_tick_ts = now
-                self._down_since = None
-                self._stall_track.clear()
                 self._last_down_gate_reason = None
                 # Fall through to release RC3 outside the lock.
                 do_release = True
@@ -7920,15 +7907,6 @@ class SurfTrackController:
         self._last_tick_ts = now
         self._last_down_gate_reason = None
 
-        # Stall detector: a sustained down command that is not gaining
-        # depth arms the down holdoff. It used to trip a climb; now it
-        # only stops further digging.
-        if self._check_stall_locked(now, fish_depth):
-            self._down_holdoff_until = now + SURF_DOWN_HOLDOFF_S
-            self._down_since = None
-            self._stall_track.clear()
-            self._note("dives blocked: down_stall")
-
         # Terrain half: recompute the raw target only when we have a
         # new sounding. ``sounding_id`` is None when the ring buffer
         # was empty at last accept -- in that case we keep whatever
@@ -7983,8 +7961,6 @@ class SurfTrackController:
             gate = self._dive_gate(now, speed)
             if gate is not None:
                 self._last_down_gate_reason = gate
-                self._down_since = None
-                self._stall_track.clear()
                 if gate != "too_slow_to_dive":
                     # Pin the commanded depth to the fish so the slew
                     # restarts from here once the gate clears, rather
@@ -7998,8 +7974,6 @@ class SurfTrackController:
 
         if abs(error) <= surf_deadband_m:
             self._last_command = None
-            self._down_since = None
-            self._stall_track.clear()
             return True, None
 
         direction = "down" if error > 0 else "up"
@@ -8018,27 +7992,12 @@ class SurfTrackController:
         cmd = {"direction": direction, "pwm": pwm,
                "frac": round(frac, 3)}
         self._last_command = cmd
-        # Feed the stall detector: only track sustained down commands,
-        # and always with the depth at command time so a resample is
-        # unnecessary.
-        if direction == "down":
-            if self._down_since is None:
-                self._down_since = now
-                self._stall_track.clear()
-            self._stall_track.append((now, fish_depth))
-            # Age out anything older than the stall window.
-            cutoff = now - SURF_STALL_WINDOW_S
-            while self._stall_track and self._stall_track[0][0] < cutoff:
-                self._stall_track.popleft()
-        else:
-            self._down_since = None
-            self._stall_track.clear()
         return False, cmd
 
     def _may_leave_surface(self, bottom_ahead):
-        """True when SURF TRACK parked the fish at the surface itself and
-        the bottom ahead is deep enough again to track below it."""
-        if not (surf_resume_from_surface and self._parked_at_surface):
+        """True when the bottom ahead is deep enough to track below the
+        surface, however the fish came to be there."""
+        if not surf_resume_from_surface:
             return False
         if bottom_ahead is None:
             return False
@@ -8054,9 +8013,6 @@ class SurfTrackController:
         """
         if speed is None or speed < SURF_MIN_DOWN_SPEED_MS:
             return "too_slow_to_dive"
-        if (self._down_holdoff_until is not None
-                and now < self._down_holdoff_until):
-            return "down_stall"
         if (self._last_wing_collective_us is not None
                 and self._last_wing_collective_us >= SURF_WING_SAT_US):
             return "wings_saturated"
@@ -8065,25 +8021,6 @@ class SurfTrackController:
                 and abs(roll) > SURF_DIVE_BLOCK_ROLL_DEG):
             return "roll_dive_block"
         return None
-
-    def _check_stall_locked(self, now, fish_depth):
-        """True if a down-stall is detected.
-
-        Compares the oldest and newest depths in ``_stall_track``: if
-        the window covers at least :data:`SURF_STALL_WINDOW_S` and the
-        gain across the window is under :data:`SURF_STALL_MIN_GAIN_M`,
-        the wings are fighting drag they cannot win.
-        """
-        if self._down_since is None:
-            return False
-        if now - self._down_since < SURF_STALL_WINDOW_S:
-            return False
-        if not self._stall_track:
-            return False
-        oldest_t, oldest_d = self._stall_track[0]
-        if now - oldest_t < SURF_STALL_WINDOW_S:
-            return False
-        return fish_depth - oldest_d < SURF_STALL_MIN_GAIN_M
 
     # -- dataflash mirror ----------------------------------------------
     def _queue_bin_values(self, snap: dict, force: bool = False) -> None:
