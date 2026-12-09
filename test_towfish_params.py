@@ -166,7 +166,9 @@ print("\ncontrol-surface corrections are present and point away from stock")
 # differs -- a spec whose target equals the stock value corrects nothing.
 # Values the survey itself arrived at: we hold these rather than change
 # them, so target == as-flown is correct and the console shows no arrow.
-PRESERVED = {"ATC_RAT_RLL_P", "RNGFND1_MAX", "THR_DZ"}
+PRESERVED = {"ATC_RAT_RLL_P", "RNGFND1_MAX", "THR_DZ",
+             # Already where the logged-position feed needs them on 8 Dec.
+             "EK3_SRC1_POSXY", "EK3_SRC1_VELZ", "ARMING_SKIPCHK"}
 
 for name, flown in main.PARAM_AS_FLOWN.items():
     spec = main.PARAM_SPECS_BY_NAME.get(name)
@@ -596,6 +598,73 @@ finally:
     main._roll_p_reading.update(saved_watch)
     if saved_reading is not None:
         main._param_readings["ATC_ANG_RLL_P"] = saved_reading
+
+# ---------------------------------------------------------------------------
+print("\nlogged position: bit-wise ARMING_SKIPCHK and the restart flag")
+# ---------------------------------------------------------------------------
+
+skip = main.PARAM_SPECS_BY_NAME["ARMING_SKIPCHK"]
+check("GPS-lock bit already set counts as on target",
+      main._param_matches(skip, 16776767.0, 8.0) is True)
+check("-1 (skip everything) counts as on target",
+      main._param_matches(skip, -1.0, 8.0) is True)
+check("bit missing is off target", main._param_matches(skip, 4.0, 8.0) is False)
+check("write keeps the other bits", main._param_write_value(skip, 4.0, 8.0) == 12.0)
+check("write from 0 sets just the bit", main._param_write_value(skip, 0.0, 8.0) == 8.0)
+try:
+    main._param_write_value(skip, float((1 << 25) + 1), 8.0)
+    check("a value float32 cannot carry is refused", False)
+except ValueError:
+    check("a value float32 cannot carry is refused", True)
+check("plain specs write the target unchanged",
+      main._param_write_value(main.PARAM_SPECS_BY_NAME["GPS1_TYPE"], 1.0, 14.0) == 14.0)
+for name in ("GPS1_TYPE", "EK3_SRC1_POSXY", "EK3_SRC1_VELXY", "EK3_SRC1_VELZ",
+             "ARMING_SKIPCHK"):
+    check(f"{name} is enforced on the fish",
+          main.PARAM_SPECS_BY_NAME[name]["enforce"]
+          and main.PARAM_SPECS_BY_NAME[name]["vehicle"] == "towfish")
+check("only GPS1_TYPE needs a restart",
+      [s["name"] for s in main.PARAM_SPECS if s.get("reboot")] == ["GPS1_TYPE"])
+
+flags = []
+saved_targets = main.param_targets
+main.param_targets = dict(main.DEFAULT_PARAM_TARGETS)
+try:
+    with mock.patch.object(main, "_flag_autopilot_restart", side_effect=flags.append):
+        reset_param_state()
+        # As the fish flew on 8 Dec.
+        fish = FakeClient({n: main.PARAM_AS_FLOWN.get(n, main.DEFAULT_PARAM_TARGETS[n])
+                           for n in towfish_names()})
+        run_worker("enforce", towfish_names(), fish)
+        check("enforcement switches GPS1_TYPE to MAVLink",
+              fish.vehicle_values["GPS1_TYPE"] == 14.0)
+        check("enforcement turns the EKF off GPS velocity",
+              fish.vehicle_values["EK3_SRC1_VELXY"] == 0.0)
+        check("the fish's other skipped checks are untouched",
+              fish.vehicle_values["ARMING_SKIPCHK"] == 16776767.0
+              and not any(n == "ARMING_SKIPCHK" for n, _ in fish.writes))
+        check("changing GPS1_TYPE raises the restart flag", flags == ["GPS1_TYPE"],
+              str(flags))
+
+        flags.clear()
+        run_worker("enforce", towfish_names(), fish)
+        check("a second pass changes nothing and flags nothing",
+              flags == [], str(flags))
+
+        flags.clear()
+        armed = FakeClient({"GPS1_TYPE": 1.0})
+        run_worker("enforce", ["GPS1_TYPE"], armed, armed=True)
+        check("armed: GPS1_TYPE deferred, no flag",
+              armed.writes == [] and flags == [])
+
+        flags.clear()
+        bare = FakeClient({"ARMING_SKIPCHK": 0.0, "GPS1_TYPE": 14.0})
+        run_worker("apply", ["ARMING_SKIPCHK", "GPS1_TYPE"], bare)
+        check("apply sets the GPS-lock bit", bare.vehicle_values["ARMING_SKIPCHK"] == 8.0)
+        check("apply of an unchanged GPS1_TYPE raises no flag", flags == [], str(flags))
+finally:
+    main.param_targets = saved_targets
+    reset_param_state()
 
 # ---------------------------------------------------------------------------
 print()

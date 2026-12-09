@@ -972,6 +972,81 @@ PARAM_SPECS = [
                 "by where the tether pulls, so a large rate demand is a "
                 "request the wings cannot fill.",
     },
+    # --- The towfish's estimated position, logged by the autopilot -------
+    # The extension feeds its tether-model estimate to ArduSub as MAVLink
+    # GPS_INPUT (AutopilotPositionFeed) so every fish log carries a
+    # position. Log only: the EKF must not use it, so depth hold and
+    # attitude are exactly as without it.
+    {
+        "name": "GPS1_TYPE",
+        "vehicle": "towfish",
+        "default": 14.0,
+        "unit": "",
+        "decimals": 0,
+        "min": 0.0,
+        "max": 26.0,
+        "presets": [14.0, 0.0],
+        # ArduPilot reads the GPS type only at boot.
+        "reboot": True,
+        "desc": "14 = MAVLink: the autopilot takes the extension's "
+                "estimated fish position as a GPS (GPS_INPUT) and logs it, "
+                "so the fish's own log maps on plot.ardupilot.org. Takes "
+                "effect after an autopilot restart.",
+    },
+    {
+        "name": "EK3_SRC1_POSXY",
+        "vehicle": "towfish",
+        "default": 0.0,
+        "unit": "",
+        "decimals": 0,
+        "min": 0.0,
+        "max": 6.0,
+        "presets": [0.0],
+        "desc": "0 = none: the EKF ignores the fed position. It is a model "
+                "estimate, logged for the map, not a navigation fix.",
+    },
+    {
+        "name": "EK3_SRC1_VELXY",
+        "vehicle": "towfish",
+        "default": 0.0,
+        "unit": "",
+        "decimals": 0,
+        "min": 0.0,
+        "max": 6.0,
+        "presets": [0.0],
+        "desc": "0 = none: the EKF ignores the fed horizontal velocity "
+                "(the as-flown 3 would fuse it into the attitude estimate).",
+    },
+    {
+        "name": "EK3_SRC1_VELZ",
+        "vehicle": "towfish",
+        "default": 0.0,
+        "unit": "",
+        "decimals": 0,
+        "min": 0.0,
+        "max": 6.0,
+        "presets": [0.0],
+        "desc": "0 = none: vertical velocity comes from the pressure "
+                "sensor alone. ArduSub's default would fuse GPS vertical "
+                "velocity once a GPS appears.",
+    },
+    {
+        "name": "ARMING_SKIPCHK",
+        "vehicle": "towfish",
+        "default": 8.0,
+        "unit": "",
+        "decimals": 0,
+        "min": 0.0,
+        "max": 16777215.0,
+        "presets": [8.0],
+        # A bitmask the extension only ever adds to: bit 3 (GPS lock) is
+        # set, any other skipped checks are kept.
+        "bits_set": True,
+        "desc": "Bit 3 (value 8) skips only the GPS-lock arming check, so "
+                "the fish still arms when there is no position to feed it "
+                "(no boat fix, tether length unset, bench). Every other "
+                "check stays on; bits already set are kept.",
+    },
 ]
 
 # What each managed parameter was actually set to at the end of mission
@@ -1006,6 +1081,14 @@ PARAM_AS_FLOWN = {
     "ATC_RAT_RLL_P": 0.04,
     "RNGFND1_MAX": 100.0,
     "THR_DZ": 100.0,
+    # Read off the 8 Dec fish log (00000108) rather than mission 241:
+    # these were added for the logged position feed. POSXY, VELZ and
+    # ARMING_SKIPCHK's bit 3 were already where the feed needs them.
+    "GPS1_TYPE": 1.0,
+    "EK3_SRC1_POSXY": 0.0,
+    "EK3_SRC1_VELXY": 3.0,
+    "EK3_SRC1_VELZ": 0.0,
+    "ARMING_SKIPCHK": 16776767.0,
 }
 
 for _spec in PARAM_SPECS:
@@ -1403,6 +1486,9 @@ def load_config():
         "autoright_vertical_pwm": DEFAULT_AUTORIGHT_VERTICAL_PWM,
         "autoright_roll_frac": DEFAULT_AUTORIGHT_ROLL_FRAC,
         "tether_twist_turns": 0.0,
+        "autopilot_position_feed": True,
+        "autopilot_restart_flagged_at": None,
+        "autopilot_restart_param": None,
         "optics_default": dict(DEFAULT_OPTICS_DEFAULT),
         "optics_presets": [dict(p) for p in DEFAULT_OPTICS_PRESETS],
         "camera_tilt_deg": DEFAULT_CAMERA_TILT_DEG,
@@ -1462,6 +1548,15 @@ def load_config():
         defaults.get("autoright_roll_frac"))
     defaults["tether_twist_turns"] = _sanitize_twist_turns(
         defaults.get("tether_twist_turns"))
+    defaults["autopilot_position_feed"] = bool(
+        defaults.get("autopilot_position_feed", True))
+    flagged = defaults.get("autopilot_restart_flagged_at")
+    defaults["autopilot_restart_flagged_at"] = (
+        float(flagged) if isinstance(flagged, (int, float)) else None)
+    defaults["autopilot_restart_param"] = (
+        str(defaults["autopilot_restart_param"])
+        if defaults["autopilot_restart_flagged_at"] is not None
+        and defaults.get("autopilot_restart_param") else None)
     defaults["optics_default"] = _sanitize_optics_default(defaults.get("optics_default"))
     defaults["optics_presets"] = _sanitize_optics_presets(defaults.get("optics_presets"))
     defaults["camera_tilt_deg"] = _sanitize_camera_tilt_deg(
@@ -2292,6 +2387,9 @@ autoright_enabled = _cfg["autoright_enabled"]
 autoright_vertical_pwm = _cfg["autoright_vertical_pwm"]
 autoright_roll_frac = _cfg["autoright_roll_frac"]
 tether_twist_turns = _cfg["tether_twist_turns"]
+autopilot_position_feed = _cfg["autopilot_position_feed"]
+autopilot_restart_flagged_at = _cfg["autopilot_restart_flagged_at"]
+autopilot_restart_param = _cfg["autopilot_restart_param"]
 autoright_roll_min_depth_m = DEFAULT_AUTORIGHT_ROLL_MIN_DEPTH_M
 autoright_descent_start_frac = DEFAULT_AUTORIGHT_DESCENT_START_FRAC
 optics_default = _cfg["optics_default"]
@@ -2332,6 +2430,9 @@ def _persist_config():
         "autoright_vertical_pwm": autoright_vertical_pwm,
         "autoright_roll_frac": autoright_roll_frac,
         "tether_twist_turns": tether_twist_turns,
+        "autopilot_position_feed": autopilot_position_feed,
+        "autopilot_restart_flagged_at": autopilot_restart_flagged_at,
+        "autopilot_restart_param": autopilot_restart_param,
         "optics_default": optics_default,
         "optics_presets": optics_presets,
         "camera_tilt_deg": camera_tilt_deg,
@@ -5449,7 +5550,7 @@ def config():
     global tow_position_mode, transect_spacing_m
     global jog_up_pwm, jog_down_pwm
     global surf_target_altitude_m, surf_deadband_m, surf_full_scale_error_m
-    global surf_max_depth_m, tether_length_m
+    global surf_max_depth_m, tether_length_m, autopilot_position_feed
     global optics_default, optics_presets
 
     if request.method == 'POST':
@@ -5464,6 +5565,8 @@ def config():
         data = request.get_json(silent=True) or {}
         _live_editable_keys = {
             "awb_loop_enabled",
+            # Only gates the GPS_INPUT sender; safe mid-survey.
+            "autopilot_position_feed",
             "jog_up_pwm",
             "jog_down_pwm",
             "surf_target_altitude_m",
@@ -5514,6 +5617,14 @@ def config():
                 awb_loop_enabled = new_awb_bool
                 changed = True
                 _apply_awb_loop_state_change()
+
+        new_feed = data.get('autopilot_position_feed')
+        if new_feed is not None:
+            new_feed_bool = (new_feed if isinstance(new_feed, bool)
+                             else str(new_feed).lower() in ("1", "true", "yes", "on"))
+            if new_feed_bool != autopilot_position_feed:
+                autopilot_position_feed = new_feed_bool
+                changed = True
 
         new_fmt = data.get('container_format', '').strip().lower()
         if new_fmt:
@@ -5744,6 +5855,7 @@ def config():
                         "transect_capture_type": transect_capture_type,
                         "storage_preference": storage_preference,
                         "awb_loop_enabled": awb_loop_enabled,
+                        "autopilot_position_feed": autopilot_position_feed,
                         "tow_offset_m": tow_offset_m,
                         "tow_heading_source": tow_heading_source,
                         "tow_position_mode": tow_position_mode,
@@ -5769,6 +5881,7 @@ def config():
         "transect_capture_type": transect_capture_type,
         "storage_preference": storage_preference,
         "awb_loop_enabled": awb_loop_enabled,
+        "autopilot_position_feed": autopilot_position_feed,
         "tow_offset_m": tow_offset_m,
         "tow_heading_source": tow_heading_source,
         "tow_heading_sources": list(VALID_TOW_HEADING_SOURCES),
@@ -9187,6 +9300,10 @@ class TimeSyncMonitor:
         self.fish_unix_usec: int | None = None
         self.boat_unix_usec: int | None = None
         self.write_count = 0
+        # Boat GPS UTC minus this container's clock at the last boat read,
+        # so utc_now() can stamp messages with the boat's time between
+        # syncs. None until the boat has been read once.
+        self._boat_offset_s: float | None = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -9266,6 +9383,8 @@ class TimeSyncMonitor:
             now_utc = datetime.now(timezone.utc)
 
             with self._lock:
+                if source == "boat_gps":
+                    self._boat_offset_s = unix_usec / 1e6 - time.time()
                 self.boat_unix_usec = unix_usec if source == "boat_gps" else None
                 self.fish_unix_usec = fish_usec
                 self.source = source if posted else None
@@ -9314,7 +9433,352 @@ class TimeSyncMonitor:
             }
 
 
+    def utc_now(self) -> float:
+        """Current UTC (unix seconds) on the boat's GPS clock when it has
+        been read, else this container's clock."""
+        with self._lock:
+            off = self._boat_offset_s
+        return time.time() + (off or 0.0)
+
+
 _time_sync = TimeSyncMonitor()
+
+
+# --- Estimated fish position to the fish's autopilot -----------------
+#
+# The fish has no GPS, so its dataflash log has no position. The
+# extension streams its tether-model estimate to ArduSub as MAVLink
+# GPS_INPUT (GPS1_TYPE = 14). Verified in ArduSub 4.7.2 SITL
+# (Simulator/runs/gps_input_*): the log gains GPS, POS and AHR2 positions
+# (plot.ardupilot.org maps POS, else AHR2); with EK3_SRC1_POSXY/VELXY/VELZ
+# = 0 the EKF stays in constant-position mode, so depth hold and attitude
+# are unchanged and a fed 100 m jump never reaches its velocity. ArduSub
+# does report the fed position as the vehicle's location
+# (GLOBAL_POSITION_INT) and sets home from it, so a GCS connected to the
+# fish shows it on the map. Heading is unaffected: the fish's EKF origin
+# already comes from AHRS_ORIGIN_*, so declination was already applied.
+GPS_INPUT_IGNORE_ALT = 1
+GPS_INPUT_IGNORE_VDOP = 4
+GPS_INPUT_IGNORE_VEL_VERT = 16
+GPS_INPUT_IGNORE_VERTICAL_ACCURACY = 128
+_GPS_EPOCH_UNIX_S = 315964800          # 1980-01-06 00:00 UTC
+_GPS_LEAP_S = 18                       # GPS - UTC since 2017
+_GPS_WEEK_S = 604800
+AUTOPILOT_FEED_PERIOD_S = 0.2          # the position sampler's 5 Hz
+AUTOPILOT_FEED_READ_PERIOD_S = 1.0     # how often the fish's GPS_RAW_INT is read
+AUTOPILOT_FEED_VEL_TAU_S = 1.0         # velocity smoothing
+AUTOPILOT_FEED_SPEED_ACC_MPS = 0.3
+AUTOPILOT_FEED_CONFIRM_RADIUS_M = 50.0
+AUTOPILOT_FEED_FIX_STALE_S = 5.0
+# Sending this long with GPS1_TYPE reading 14 and still no position back
+# from the autopilot means it has not been restarted since the change.
+AUTOPILOT_FEED_NOT_SEEN_S = 15.0
+# A fish boot this long after the restart flag was raised counts as the
+# restart (container and Pi clocks are the same machine; the margin only
+# absorbs HTTP latency).
+AUTOPILOT_RESTART_MARGIN_S = 5.0
+_FISH_GPS_RAW_URL = ('http://host.docker.internal/mavlink2rest/mavlink/'
+                     'vehicles/1/components/1/messages/GPS_RAW_INT')
+_FISH_SYSTEM_TIME_URL = ('http://host.docker.internal/mavlink2rest/mavlink/'
+                         'vehicles/1/components/1/messages/SYSTEM_TIME')
+AUTOPILOT_RESTART_MESSAGE = (
+    "Restart the fish's autopilot to start logging its position "
+    "(BlueOS \u2192 Autopilot Firmware \u2192 Restart).")
+
+_autopilot_restart_lock = threading.Lock()
+
+
+def gps_week_ms(unix_s):
+    """(GPS week, ms into the week) for a UTC unix time."""
+    g = float(unix_s) - _GPS_EPOCH_UNIX_S + _GPS_LEAP_S
+    week = int(g // _GPS_WEEK_S)
+    ms = int(round((g - week * _GPS_WEEK_S) * 1000.0))
+    if ms >= _GPS_WEEK_S * 1000:
+        week, ms = week + 1, ms - _GPS_WEEK_S * 1000
+    return week, ms
+
+
+def build_gps_input(lat, lon, depth_m, uncertainty_m, vn, ve, unix_s):
+    """The GPS_INPUT message (mavlink2rest JSON) for one fish estimate.
+
+    Alt is the fish's depth below the surface, negative. HDOP and the
+    horizontal accuracy are both the model's 1-sigma uncertainty in
+    metres. yaw stays 0 ("not provided"): a non-zero value would become a
+    GPS heading and the compass must remain the only one.
+    """
+    week, ms = gps_week_ms(unix_s)
+    unc = 2.0 if uncertainty_m is None else float(uncertainty_m)
+    unc = min(max(unc, 0.1), 500.0)
+    ignore = (GPS_INPUT_IGNORE_VDOP | GPS_INPUT_IGNORE_VEL_VERT
+              | GPS_INPUT_IGNORE_VERTICAL_ACCURACY)
+    if depth_m is None:
+        ignore |= GPS_INPUT_IGNORE_ALT
+    return {
+        "type": "GPS_INPUT",
+        "time_usec": int(round(float(unix_s) * 1e6)),
+        "gps_id": 0,
+        "ignore_flags": {"bits": ignore},
+        "time_week_ms": ms,
+        "time_week": week,
+        "fix_type": 3,
+        "lat": int(round(float(lat) * 1e7)),
+        "lon": int(round(float(lon) * 1e7)),
+        "alt": 0.0 if depth_m is None else -float(depth_m),
+        "hdop": unc,
+        "vdop": 0.0,
+        "vn": float(vn),
+        "ve": float(ve),
+        "vd": 0.0,
+        "speed_accuracy": AUTOPILOT_FEED_SPEED_ACC_MPS,
+        "horiz_accuracy": unc,
+        "vert_accuracy": 0.0,
+        "satellites_visible": 0,
+        "yaw": 0,
+    }
+
+
+def _haversine_m(lat1, lon1, lat2, lon2):
+    """Great-circle distance in metres."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371000.0 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _fix_type_number(value):
+    """GPS_RAW_INT fix_type as an int, from mavlink2rest's enum form."""
+    if isinstance(value, dict):
+        value = value.get("type")
+    if isinstance(value, (int, float)):
+        return int(value)
+    names = {"GPS_FIX_TYPE_NO_GPS": 0, "GPS_FIX_TYPE_NO_FIX": 1,
+             "GPS_FIX_TYPE_2D_FIX": 2, "GPS_FIX_TYPE_3D_FIX": 3,
+             "GPS_FIX_TYPE_DGPS": 4, "GPS_FIX_TYPE_RTK_FLOAT": 5,
+             "GPS_FIX_TYPE_RTK_FIXED": 6, "GPS_FIX_TYPE_STATIC": 7,
+             "GPS_FIX_TYPE_PPP": 8}
+    return names.get(value)
+
+
+def _flag_autopilot_restart(param_name):
+    """A boot-time parameter was just written: the fish's autopilot needs
+    a restart before it applies. Persisted, so the prompt survives the
+    extension restarting too, and cleared by AutopilotPositionFeed once
+    the autopilot has visibly restarted or reports the fed position."""
+    global autopilot_restart_flagged_at, autopilot_restart_param
+    with _autopilot_restart_lock:
+        autopilot_restart_flagged_at = time.time()
+        autopilot_restart_param = str(param_name)
+    logger.warning("%s changed on the towfish: autopilot restart needed", param_name)
+    try:
+        _persist_config()
+    except Exception as e:
+        logger.warning("Could not save the restart flag: %s", e)
+
+
+def _clear_autopilot_restart(reason):
+    global autopilot_restart_flagged_at, autopilot_restart_param
+    with _autopilot_restart_lock:
+        if autopilot_restart_flagged_at is None:
+            return
+        autopilot_restart_flagged_at = None
+        autopilot_restart_param = None
+    logger.info("Autopilot restart prompt cleared: %s", reason)
+    try:
+        _persist_config()
+    except Exception as e:
+        logger.warning("Could not save the restart flag: %s", e)
+
+
+def _gps1_type_reading():
+    with _param_lock:
+        return (_param_readings.get("GPS1_TYPE") or {}).get("value")
+
+
+class AutopilotPositionFeed:
+    """Send the towfish position estimate to the fish's ArduSub at 5 Hz."""
+
+    def __init__(self, estimate_fn=None, depth_fn=None, utc_fn=None,
+                 writer_fn=None, read_fn=None, clock=time.monotonic):
+        self._estimate_fn = estimate_fn or (lambda: _towfish_position.estimate())
+        self._depth_fn = depth_fn or _get_towfish_depth_m
+        self._utc_fn = utc_fn or _time_sync.utc_now
+        self._writer_fn = writer_fn or get_default_writer
+        self._read_fn = read_fn or _mav_get_message
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._last_stamp = None        # monotonic stamp of the last estimate sent
+        self._prev = None              # (stamp, lat, lon) for velocity
+        self._vel = (0.0, 0.0)
+        self._last_est = None          # (lat, lon) last sent
+        self._sending_since = None
+        self._next_read = 0.0
+        self._fish_tbm = None          # (time_boot_ms, monotonic) last fresh SYSTEM_TIME
+        self._fish_gps_usec = None
+        self.sent_count = 0
+        self.send_failures = 0
+        self.last_sent_at = None
+        self.fish_fix_type = None
+        self.fish_fix_at = None
+        self.fish_offset_m = None
+        self.last_error = None
+
+    # -- thread ---------------------------------------------------------
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="autopilot-position")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        logger.info("Autopilot position feed started")
+        while not self._stop.is_set():
+            t0 = self._clock()
+            try:
+                self.tick(t0)
+                self.last_error = None
+            except Exception as e:   # never let the feed die
+                self.last_error = str(e)
+                logger.debug("Autopilot position tick failed: %s", e)
+            self._stop.wait(max(0.0, AUTOPILOT_FEED_PERIOD_S - (self._clock() - t0)))
+
+    # -- one step -------------------------------------------------------
+    def tick(self, now):
+        if autopilot_position_feed:
+            self._send(now)
+        else:
+            with self._lock:
+                self._sending_since = None
+        if now >= self._next_read:
+            self._next_read = now + AUTOPILOT_FEED_READ_PERIOD_S
+            self._read_fish(now)
+
+    def _send(self, now):
+        last = self._estimate_fn()
+        if last is None:
+            with self._lock:
+                self._sending_since = None
+                self._prev = None
+            return
+        stamp, _blat, _blon, est = last
+        if stamp == self._last_stamp:
+            return
+        self._last_stamp = stamp
+        lat, lon = float(est["lat"]), float(est["lon"])
+        if self._prev is not None and stamp > self._prev[0]:
+            dt = stamp - self._prev[0]
+            a = min(1.0, dt / AUTOPILOT_FEED_VEL_TAU_S)
+            vn = (lat - self._prev[1]) * 111320.0 / dt
+            ve = ((lon - self._prev[2]) * 111320.0
+                  * math.cos(math.radians(lat)) / dt)
+            self._vel = (self._vel[0] + a * (vn - self._vel[0]),
+                         self._vel[1] + a * (ve - self._vel[1]))
+        else:
+            self._vel = (0.0, 0.0)
+        self._prev = (stamp, lat, lon)
+        unix_s = self._utc_fn() - max(0.0, now - stamp)
+        msg = build_gps_input(lat, lon, self._depth_fn(), est.get("uncertainty_m"),
+                              self._vel[0], self._vel[1], unix_s)
+        ok = bool(self._writer_fn().send_message(msg))
+        with self._lock:
+            if ok:
+                self.sent_count += 1
+                self.last_sent_at = now
+                self._last_est = (lat, lon)
+                if self._sending_since is None:
+                    self._sending_since = now
+            else:
+                self.send_failures += 1
+
+    def _read_fish(self, now):
+        # A restart shows as the fish's clock having started after the flag
+        # was raised. Only a SYSTEM_TIME that moved since the last read is
+        # trusted: a stale cached one would put the boot ever later.
+        st = self._read_fn(_FISH_SYSTEM_TIME_URL) or {}
+        tbm = st.get("time_boot_ms")
+        if isinstance(tbm, (int, float)):
+            prev = self._fish_tbm
+            self._fish_tbm = (tbm, now)
+            fresh = prev is not None and tbm != prev[0]
+            flagged = autopilot_restart_flagged_at
+            if fresh and flagged is not None:
+                booted_at = time.time() - tbm / 1000.0
+                if booted_at > flagged + AUTOPILOT_RESTART_MARGIN_S:
+                    _clear_autopilot_restart("the autopilot restarted")
+
+        raw = self._read_fn(_FISH_GPS_RAW_URL) or {}
+        fix = _fix_type_number(raw.get("fix_type"))
+        usec = raw.get("time_usec")
+        if fix is None or usec == self._fish_gps_usec:
+            return
+        self._fish_gps_usec = usec
+        offset = None
+        with self._lock:
+            est = self._last_est
+        lat, lon = raw.get("lat"), raw.get("lon")
+        if fix >= 3 and est is not None and isinstance(lat, (int, float)) and lat:
+            offset = _haversine_m(lat / 1e7, lon / 1e7, est[0], est[1])
+        with self._lock:
+            self.fish_fix_type = fix
+            self.fish_fix_at = now
+            self.fish_offset_m = offset
+        if offset is not None and offset <= AUTOPILOT_FEED_CONFIRM_RADIUS_M:
+            _clear_autopilot_restart("the autopilot reports the fed position")
+
+    # -- status ---------------------------------------------------------
+    def snapshot(self, now=None):
+        now = self._clock() if now is None else now
+        with self._lock:
+            sent_age = (None if self.last_sent_at is None
+                        else round(now - self.last_sent_at, 1))
+            fix_age = (None if self.fish_fix_at is None
+                       else round(now - self.fish_fix_at, 1))
+            fix, offset = self.fish_fix_type, self.fish_offset_m
+            since = self._sending_since
+            sent, failures = self.sent_count, self.send_failures
+        restart_needed = autopilot_restart_flagged_at is not None
+        sending = sent_age is not None and sent_age <= 2.0
+        confirmed = (fix is not None and fix >= 3 and fix_age is not None
+                     and fix_age <= AUTOPILOT_FEED_FIX_STALE_S
+                     and offset is not None
+                     and offset <= AUTOPILOT_FEED_CONFIRM_RADIUS_M)
+        if not autopilot_position_feed:
+            state = "off"
+        elif restart_needed:
+            state = "needs_restart"
+        elif confirmed:
+            state = "confirmed"
+        elif not sending:
+            state = "waiting_for_estimate"
+        else:
+            gps_type = _gps1_type_reading()
+            long_enough = since is not None and now - since >= AUTOPILOT_FEED_NOT_SEEN_S
+            state = ("not_received" if long_enough and gps_type is not None
+                     and round(float(gps_type)) == 14 else "sending")
+        prompt = state in ("needs_restart", "not_received")
+        return {
+            "enabled": bool(autopilot_position_feed),
+            "state": state,
+            "restart_needed": restart_needed,
+            "restart_param": autopilot_restart_param,
+            "prompt": AUTOPILOT_RESTART_MESSAGE if prompt else None,
+            "sent_count": sent,
+            "send_failures": failures,
+            "last_sent_age_s": sent_age,
+            "fish_fix_type": fix,
+            "fish_fix_age_s": fix_age,
+            "fish_offset_m": None if offset is None else round(offset, 1),
+            "error": self.last_error,
+        }
+
+
+_autopilot_position = AutopilotPositionFeed()
 
 
 # --- Startup optics preset -------------------------------------------
@@ -10010,6 +10474,10 @@ def get_status():
             # Widget uses this to warn when logs will open with an
             # RTC = 0 (dataflash) so the operator knows before arming.
             "time_sync": _time_sync.snapshot(),
+            # The estimate streamed to the fish's autopilot as GPS_INPUT
+            # (logged, never used by the EKF), and the one-time restart
+            # prompt after GPS1_TYPE changes.
+            "autopilot_position": _autopilot_position.snapshot(),
             # Result of the startup towfish parameter enforcement pass.
             # An operator seeing corrections here after every boot is
             # being told something else keeps resetting the autopilot.
@@ -10501,8 +10969,30 @@ def _param_matches(spec, current, target):
     """
     if current is None or target is None:
         return None
+    if spec.get("bits_set"):
+        bits = int(round(float(target)))
+        have = int(round(float(current)))
+        return have < 0 or (have & bits) == bits
     return abs(float(current) - float(target)) <= max(1e-4,
                                                       abs(float(target)) * 1e-3)
+
+
+def _param_write_value(spec, current, target):
+    """The value to write for ``target``: a bits_set parameter keeps the
+    vehicle's other bits and adds the required ones."""
+    if spec.get("bits_set"):
+        base = int(round(float(current))) if current is not None else 0
+        if base < 0:
+            # -1 skips every check already; nothing to add.
+            return float(base)
+        value = base | int(round(float(target)))
+        if value > 1 << 24:
+            # PARAM_SET carries REAL32: above 2^24 the low bits would be
+            # lost, silently re-enabling or skipping other checks.
+            raise ValueError(f"{spec['name']} {base} is too large to update "
+                             "bit-wise over MAVLink; set it by hand")
+        return float(value)
+    return target
 
 
 def _param_snapshot():
@@ -10629,8 +11119,16 @@ def _param_worker(kind, names):
             for name in vehicle_names:
                 _param_job_update(current=name, done=done)
                 try:
+                    spec = PARAM_SPECS_BY_NAME[name]
                     if kind == "apply":
-                        result = client.write(name, param_targets[name])
+                        was = None
+                        if spec.get("bits_set") or spec.get("reboot"):
+                            was = client.read(name).get("value")
+                        result = client.write(
+                            name, _param_write_value(spec, was, param_targets[name]))
+                        if (spec.get("reboot") and vehicle == "towfish"
+                                and _param_matches(spec, was, param_targets[name]) is False):
+                            _flag_autopilot_restart(name)
                     elif kind == "enforce":
                         # Read first so an already-correct parameter is
                         # never rewritten: every write costs an EEPROM
@@ -10638,14 +11136,16 @@ def _param_worker(kind, names):
                         result = client.read(name)
                         target = param_targets[name]
                         was = result.get("value")
-                        if _param_matches(PARAM_SPECS_BY_NAME[name],
-                                          was, target) is False:
-                            result = client.write(name, target)
+                        if _param_matches(spec, was, target) is False:
+                            result = client.write(
+                                name, _param_write_value(spec, was, target))
                             corrections.append({
                                 "name": name,
                                 "was": was,
                                 "now": result.get("value"),
                             })
+                            if spec.get("reboot") and vehicle == "towfish":
+                                _flag_autopilot_restart(name)
                     else:
                         result = client.read(name)
                     _param_record(name, value=result.get("value"),
@@ -11084,6 +11584,13 @@ if __name__ == '__main__':
         _towfish_position.start()
     except Exception as e:
         logger.warning(f"Towfish position tracker failed to start: {e}")
+
+    # Stream that estimate to the fish's autopilot so its own log carries
+    # a position (GPS_INPUT, log only).
+    try:
+        _autopilot_position.start()
+    except Exception as e:
+        logger.warning(f"Autopilot position feed failed to start: {e}")
 
     # Re-assert the towfish parameter targets. ArduSub's stock values
     # describe a thruster ROV, and mission 241 proved that leaving the

@@ -713,6 +713,18 @@
         }
 
         /* --- Error banner --------------------------------------------------- */
+        /* One-time setup step after an update, not an alarm. */
+        .ap-notice {
+            display: none;
+            border: 1px solid var(--ink-dim);
+            color: var(--ink);
+            border-radius: 5px;
+            padding: 10px 12px;
+            font-size: 13px;
+            letter-spacing: 0.02em;
+        }
+        .ap-notice.on { display: block; }
+
         .error-box {
             display: none;
             background: #2b0808;
@@ -747,6 +759,7 @@
 
     <div class="screen">
         <div class="error-box" id="errorBox"></div>
+        <div class="ap-notice" id="apNotice" role="status"></div>
 
         <!-- Header: square logo bay, status + telemetry to its right -->
         <div class="head">
@@ -1019,6 +1032,24 @@
                         <code>SURF TRACK MAX DEPTH</code>.
                     </div>
                 </div>
+
+                <div class="field">
+                    <label for="apFeed">POSITION IN THE FISH LOG</label>
+                    <div class="field-row">
+                        <select id="apFeed">
+                            <option value="on">On</option>
+                            <option value="off">Off</option>
+                        </select>
+                        <span class="saved" id="apFeedSaved">OK</span>
+                    </div>
+                    <div class="hint" id="apFeedStatus">--</div>
+                    <div class="hint">
+                        Sends the estimated fish position to the fish's autopilot as a
+                        GPS (<code>GPS_INPUT</code>, <code>GPS1_TYPE</code>&nbsp;14), so its
+                        own log maps on plot.ardupilot.org. Logged only: the EKF is set
+                        to ignore it, so depth hold and attitude are unchanged.
+                    </div>
+                </div>
             </div>
 
             <div class="calc">
@@ -1166,7 +1197,29 @@ async function refreshStatus() {
     }
 
     renderStorage(data);
+    renderAutopilotPosition(data.autopilot_position || null);
     renderSpacing(data.transect_spacing);
+}
+
+const AP_FEED_STATES = {
+    off: 'Off.',
+    needs_restart: 'Waiting for the autopilot restart.',
+    not_received: 'Sending, but the autopilot is not taking it: restart it.',
+    waiting_for_estimate: 'Waiting for a position estimate (tether length and a boat fix).',
+    sending: 'Sending; the autopilot has not reported it back yet.',
+    confirmed: 'Logging: the autopilot reports the estimated position.',
+};
+function renderAutopilotPosition(ap) {
+    const notice = $('apNotice');
+    const prompt = ap && ap.prompt;
+    notice.textContent = prompt || '';
+    notice.classList.toggle('on', !!prompt);
+    const el = $('apFeedStatus');
+    if (!ap) { el.textContent = '--'; return; }
+    let text = AP_FEED_STATES[ap.state] || ap.state;
+    if (ap.sent_count) text += ` ${ap.sent_count} sent.`;
+    if (ap.fish_offset_m != null && ap.state === 'confirmed') text += ` Autopilot within ${ap.fish_offset_m} m of the estimate.`;
+    el.textContent = text;
 }
 
 const SPACING_SOURCES = { operator: 'set here', mission: "from the boat's mission",
@@ -1283,6 +1336,7 @@ async function loadConfig() {
         if (d.surf_full_scale_error_m != null) $('surfFullScaleError').value = Number(d.surf_full_scale_error_m).toFixed(1);
         if (d.surf_max_depth_m != null) $('surfMaxDepth').value = Number(d.surf_max_depth_m).toFixed(0);
         if (d.tether_length_m != null) $('tetherLength').value = Number(d.tether_length_m).toFixed(0);
+        if (d.autopilot_position_feed != null) $('apFeed').value = d.autopilot_position_feed ? 'on' : 'off';
         if (d.tow_position_mode) markPositionMode(d.tow_position_mode);
         if (d.transect_spacing_m != null) $('transectSpacing').value = d.transect_spacing_m > 0 ? Number(d.transect_spacing_m).toFixed(1) : '';
     } catch (e) {
@@ -1450,6 +1504,9 @@ $('surfMaxDepth').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') $('surfMaxDepthSave').click();
 });
 
+$('apFeed').addEventListener('change', (e) => {
+    saveConfigField({ autopilot_position_feed: e.target.value === 'on' }, 'apFeedSaved');
+});
 $('tetherLengthSave').addEventListener('click', () => {
     const value = parseFloat($('tetherLength').value);
     if (!Number.isFinite(value) || value < 0 || value > 500) {

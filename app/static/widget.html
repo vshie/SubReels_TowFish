@@ -706,6 +706,19 @@
         }
         .roll-p-warn.on { display: block; }
 
+        /* One-time setup step, not an alarm: plain ink on a quiet border. */
+        .ap-notice {
+            display: none;
+            margin: 4px 0 2px;
+            padding: 4px 6px;
+            border: 1px solid var(--stroke);
+            border-radius: 2px;
+            color: var(--ink);
+            font-size: var(--lbl);
+            line-height: 1.35;
+        }
+        .ap-notice.on { display: block; }
+
         /* Combined OPTICS section: two labelled rows (ZOOM / FOCUS)
            share one card. The left key column keeps the two rows
            visually aligned even though their button counts differ. */
@@ -870,6 +883,7 @@
         <span class="mode-wrap"><span class="mode-key">Mode:</span><span class="mode-readout unknown" id="modeReadout">--</span></span>
         <span class="rec-lamp" id="recLamp"><span class="dot"></span><span id="recLabel">IDLE</span></span>
     </div>
+    <div class="ap-notice" id="apNotice" role="status"></div>
 
     <div class="mini">
         <div class="cell">
@@ -2036,6 +2050,12 @@ async function pollStatus() {
         }
         renderAutoRight(data.autoright || {});
         renderFishPosition(data.towed_position || {});
+        // Restart prompt after the extension changed GPS1_TYPE; clears
+        // itself once the autopilot is logging the fed position.
+        const apPrompt = (data.autopilot_position || {}).prompt || '';
+        const apEl = $('apNotice');
+        apEl.textContent = apPrompt;
+        apEl.classList.toggle('on', !!apPrompt);
         surfHintEl.style.display = showHint ? '' : 'none';
 
         // Rec lamp

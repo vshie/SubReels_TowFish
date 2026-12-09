@@ -237,6 +237,41 @@ state.
 | `ATC_RAT_RLL_D` | 0.0072 | Damps the roll oscillation the cable induces. |
 | `ATC_RAT_RLL_FLTE` | 3 Hz | Roll rate error filter cutoff. |
 | `ATC_RAT_RLL_FLTD` | 4 Hz | Roll rate derivative filter cutoff. |
+| `GPS1_TYPE` | 14 (MAVLink) | Takes the extension's estimated fish position as a GPS, so the fish's own log has a position. **Needs an autopilot restart** (see below). |
+| `EK3_SRC1_POSXY` | 0 (none) | The EKF ignores the fed position: it is a model estimate, logged, not navigated on. |
+| `EK3_SRC1_VELXY` | 0 (none) | The EKF ignores the fed velocity, so the attitude estimate is untouched. |
+| `EK3_SRC1_VELZ` | 0 (none) | Vertical velocity comes from the pressure sensor alone. |
+| `ARMING_SKIPCHK` | bit 3 set | Skips only the GPS-lock arming check, so the fish arms with no position to feed (bench, no boat fix). Other bits are kept. |
+
+### Position in the fish log
+
+The fish has no GPS, so its dataflash log had no position. The extension sends
+its tether-model estimate of where the fish is to the fish's autopilot at 5 Hz,
+as MAVLink `GPS_INPUT`. The fields are:
+- position;
+- depth as a negative altitude;
+- the model's 1-sigma uncertainty as HDOP and horizontal accuracy;
+- velocity from the estimated track;
+- GPS time from the boat's clock.
+
+The autopilot logs this as `GPS`, `POS` and `AHR2`, so the fish's log maps on
+plot.ardupilot.org.
+
+It is **log only**. The EKF sources above keep the EKF from using it, so depth
+hold, attitude and heading are unchanged; ArduSub 4.7.2 SITL confirmed this.
+ArduSub does report the fed position as the vehicle's location and set home
+from it, so a ground station connected directly to the fish shows it on its
+map. Cockpit, connected to the boat, already shows the fish there.
+
+`GPS1_TYPE` is only read at boot. When the extension changes it (normally the
+first start after installing this version), the widget and the setup console
+ask for a restart. In BlueOS: Autopilot Firmware → Restart. The prompt clears
+once the autopilot has restarted or reports the fed position. The extension
+never restarts the autopilot itself. The setup console can switch the feed off
+under "Position in the fish log".
+
+For logs recorded before this, `tools/fish_log_add_position.py` writes the
+same estimate into a copy of a fish log from the boat's log.
 
 Reads and writes go over `mavlink2rest` on each vehicle — the towfish through
 `host.docker.internal`, the boat through the configured tow vehicle IP. A write
