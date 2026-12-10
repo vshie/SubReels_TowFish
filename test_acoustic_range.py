@@ -175,6 +175,31 @@ bad.tick(100.0)
 check("port that will not open: error state, retried later",
       bad.state == "error" and "busy" in bad.error and bad._next_open > 100.0)
 
+class DeadModem(FakeModem):
+    def ping(self, addr):
+        raise delphis.DelphisError("serial read failed: [Errno 5] Input/output error")
+
+    def status(self):
+        raise delphis.DelphisError("serial read failed: [Errno 5] Input/output error")
+
+
+configure(port="/dev/serial/by-id/usb-FTDI")
+opened = []
+fresh = FakeModem(counts)
+dead = DeadModem(counts)
+re = main.AcousticRanger(client_factory=lambda p: (opened.append(p), dead if len(opened) == 1 else fresh)[1],
+                         armed_fn=lambda: True, temp_fn=lambda: 25.0, depth_fn=lambda: 3.0,
+                         estimate_fn=lambda: None, writer_fn=Writer,
+                         log_fn=lambda *a, **k: None, clock=lambda: 100.0)
+try:
+    re.bench_command("status")
+    check("unplugged adapter: bench command reports the error", False)
+except delphis.DelphisError:
+    check("unplugged adapter: bench command reports the error", True)
+check("...and drops the dead handle", re._client is None and dead.closed and re.state == "error")
+re.tick(100.0)
+check("next use reopens the port and ranges", len(opened) == 2 and fresh.pings == 1 and re.state == "ranging")
+
 print("\nbench")
 air_c = delphis.sound_speed_air(21.0)
 m = FakeModem(round(3.0 / (air_c * 3.125e-5)))

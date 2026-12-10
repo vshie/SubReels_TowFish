@@ -9938,6 +9938,8 @@ class AcousticRanger:
             t0 = self._clock()
             try:
                 self.tick(t0)
+            except delphis.DelphisError as e:
+                self._serial_failed(e)
             except Exception as e:
                 self.error = str(e)
                 logger.debug("Acoustic range tick failed: %s", e)
@@ -9966,6 +9968,16 @@ class AcousticRanger:
             self.state = "error"
             self.error = f"cannot open {port}: {e}"
             return None
+
+    def _serial_failed(self, e):
+        """A read or write on the port failed, as when the adapter is
+        unplugged or re-enumerates: drop the handle so the next use opens
+        the port afresh (a by-id path follows the device)."""
+        with self._lock:
+            self._close()
+        self.state = "error"
+        self.error = str(e)
+        logger.warning("Delphis serial failure, will reopen: %s", e)
 
     def _close(self):
         if self._client is not None:
@@ -10072,6 +10084,13 @@ class AcousticRanger:
     # -- bench ----------------------------------------------------------
     def bench_command(self, action, addr=None):
         """Status, id, noise, ping, LQI on, or set the fish unit's address."""
+        try:
+            return self._bench_command(action, addr)
+        except delphis.DelphisError as e:
+            self._serial_failed(e)
+            raise
+
+    def _bench_command(self, action, addr=None):
         with self._lock:
             if self.bench["running"]:
                 raise RuntimeError("a burst is running")
@@ -10133,6 +10152,8 @@ class AcousticRanger:
             hist.append(self.bench["result"])
             self.bench["history"] = hist[-20:]
         except Exception as e:
+            if isinstance(e, delphis.DelphisError):
+                self._serial_failed(e)
             self.bench["result"] = {"error": str(e)}
         finally:
             self.bench["running"] = False
