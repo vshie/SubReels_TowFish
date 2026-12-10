@@ -65,7 +65,7 @@ COPY app/ .
 # Install Python dependencies
 # - piexif: pure-python EXIF reader/writer used to stamp GPS lat/lon/altitude
 #   and the towfish heading into every timelapse-mode JPEG.
-RUN pip3 install flask requests websockets piexif
+RUN pip3 install flask requests websockets piexif pyserial
 
 # Create directory for video recordings
 RUN mkdir -p /app/videorecordings

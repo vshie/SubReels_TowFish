@@ -29,6 +29,7 @@ from gi.repository import Gst  # noqa: E402  (after require_version)
 import usb_storage
 import photogrammetry_meta
 import towed_position
+import delphis
 from mavlink_params import (
     BOAT_MAVTYPES,
     LOCAL_MAVLINK2REST_URL,
@@ -1458,6 +1459,36 @@ def _sanitize_optics_presets(raw):
     return out
 
 
+# --- Delphis acoustic modem (boat-to-fish range) ------------------------
+DEFAULT_DELPHIS_PEER = 1           # the boat unit's modem address
+DEFAULT_DELPHIS_RATE_HZ = 2.0
+DEFAULT_WATER_SALINITY_PSU = 35.0
+DEFAULT_BOAT_MODEM_DEPTH_M = 0.2   # boat transducer below the waterline
+
+
+def _sanitize_delphis_config(raw):
+    """The five Delphis settings from a saved or posted dict, clamped."""
+    def num(key, default, lo, hi):
+        try:
+            v = float(raw.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        if v != v:
+            return default
+        return max(lo, min(hi, v))
+    port = raw.get("delphis_port") or ""
+    port = str(port).strip()
+    if port and not port.startswith("/dev/"):
+        port = ""
+    return {
+        "delphis_port": port,
+        "delphis_peer": int(num("delphis_peer", DEFAULT_DELPHIS_PEER, 0, 255)),
+        "delphis_rate_hz": num("delphis_rate_hz", DEFAULT_DELPHIS_RATE_HZ, 0.2, 4.0),
+        "water_salinity_psu": num("water_salinity_psu", DEFAULT_WATER_SALINITY_PSU, 0.0, 42.0),
+        "boat_modem_depth_m": num("boat_modem_depth_m", DEFAULT_BOAT_MODEM_DEPTH_M, 0.0, 5.0),
+    }
+
+
 def load_config():
     """Load persisted configuration from disk, returning defaults on failure."""
     defaults = {
@@ -1489,6 +1520,11 @@ def load_config():
         "autopilot_position_feed": True,
         "autopilot_restart_flagged_at": None,
         "autopilot_restart_param": None,
+        "delphis_port": "",
+        "delphis_peer": DEFAULT_DELPHIS_PEER,
+        "delphis_rate_hz": DEFAULT_DELPHIS_RATE_HZ,
+        "water_salinity_psu": DEFAULT_WATER_SALINITY_PSU,
+        "boat_modem_depth_m": DEFAULT_BOAT_MODEM_DEPTH_M,
         "optics_default": dict(DEFAULT_OPTICS_DEFAULT),
         "optics_presets": [dict(p) for p in DEFAULT_OPTICS_PRESETS],
         "camera_tilt_deg": DEFAULT_CAMERA_TILT_DEG,
@@ -1550,6 +1586,7 @@ def load_config():
         defaults.get("tether_twist_turns"))
     defaults["autopilot_position_feed"] = bool(
         defaults.get("autopilot_position_feed", True))
+    defaults.update(_sanitize_delphis_config(defaults))
     flagged = defaults.get("autopilot_restart_flagged_at")
     defaults["autopilot_restart_flagged_at"] = (
         float(flagged) if isinstance(flagged, (int, float)) else None)
@@ -2390,6 +2427,11 @@ tether_twist_turns = _cfg["tether_twist_turns"]
 autopilot_position_feed = _cfg["autopilot_position_feed"]
 autopilot_restart_flagged_at = _cfg["autopilot_restart_flagged_at"]
 autopilot_restart_param = _cfg["autopilot_restart_param"]
+delphis_port = _cfg["delphis_port"]
+delphis_peer = _cfg["delphis_peer"]
+delphis_rate_hz = _cfg["delphis_rate_hz"]
+water_salinity_psu = _cfg["water_salinity_psu"]
+boat_modem_depth_m = _cfg["boat_modem_depth_m"]
 autoright_roll_min_depth_m = DEFAULT_AUTORIGHT_ROLL_MIN_DEPTH_M
 autoright_descent_start_frac = DEFAULT_AUTORIGHT_DESCENT_START_FRAC
 optics_default = _cfg["optics_default"]
@@ -2433,6 +2475,11 @@ def _persist_config():
         "autopilot_position_feed": autopilot_position_feed,
         "autopilot_restart_flagged_at": autopilot_restart_flagged_at,
         "autopilot_restart_param": autopilot_restart_param,
+        "delphis_port": delphis_port,
+        "delphis_peer": delphis_peer,
+        "delphis_rate_hz": delphis_rate_hz,
+        "water_salinity_psu": water_salinity_psu,
+        "boat_modem_depth_m": boat_modem_depth_m,
         "optics_default": optics_default,
         "optics_presets": optics_presets,
         "camera_tilt_deg": camera_tilt_deg,
@@ -5551,6 +5598,8 @@ def config():
     global jog_up_pwm, jog_down_pwm
     global surf_target_altitude_m, surf_deadband_m, surf_full_scale_error_m
     global surf_max_depth_m, tether_length_m, autopilot_position_feed
+    global delphis_port, delphis_peer, delphis_rate_hz, water_salinity_psu
+    global boat_modem_depth_m
     global optics_default, optics_presets
 
     if request.method == 'POST':
@@ -5567,6 +5616,9 @@ def config():
             "awb_loop_enabled",
             # Only gates the GPS_INPUT sender; safe mid-survey.
             "autopilot_position_feed",
+            # Acoustic ranging settings only shape what the ranger logs.
+            "delphis_port", "delphis_peer", "delphis_rate_hz",
+            "water_salinity_psu", "boat_modem_depth_m",
             "jog_up_pwm",
             "jog_down_pwm",
             "surf_target_altitude_m",
@@ -5617,6 +5669,22 @@ def config():
                 awb_loop_enabled = new_awb_bool
                 changed = True
                 _apply_awb_loop_state_change()
+
+        delphis_keys = ("delphis_port", "delphis_peer", "delphis_rate_hz",
+                        "water_salinity_psu", "boat_modem_depth_m")
+        if any(k in data for k in delphis_keys):
+            current = {"delphis_port": delphis_port, "delphis_peer": delphis_peer,
+                       "delphis_rate_hz": delphis_rate_hz,
+                       "water_salinity_psu": water_salinity_psu,
+                       "boat_modem_depth_m": boat_modem_depth_m}
+            current.update({k: data[k] for k in delphis_keys if k in data})
+            clean = _sanitize_delphis_config(current)
+            delphis_port = clean["delphis_port"]
+            delphis_peer = clean["delphis_peer"]
+            delphis_rate_hz = clean["delphis_rate_hz"]
+            water_salinity_psu = clean["water_salinity_psu"]
+            boat_modem_depth_m = clean["boat_modem_depth_m"]
+            changed = True
 
         new_feed = data.get('autopilot_position_feed')
         if new_feed is not None:
@@ -5856,6 +5924,11 @@ def config():
                         "storage_preference": storage_preference,
                         "awb_loop_enabled": awb_loop_enabled,
                         "autopilot_position_feed": autopilot_position_feed,
+                        "delphis_port": delphis_port,
+                        "delphis_peer": delphis_peer,
+                        "delphis_rate_hz": delphis_rate_hz,
+                        "water_salinity_psu": water_salinity_psu,
+                        "boat_modem_depth_m": boat_modem_depth_m,
                         "tow_offset_m": tow_offset_m,
                         "tow_heading_source": tow_heading_source,
                         "tow_position_mode": tow_position_mode,
@@ -5882,6 +5955,11 @@ def config():
         "storage_preference": storage_preference,
         "awb_loop_enabled": awb_loop_enabled,
         "autopilot_position_feed": autopilot_position_feed,
+        "delphis_port": delphis_port,
+        "delphis_peer": delphis_peer,
+        "delphis_rate_hz": delphis_rate_hz,
+        "water_salinity_psu": water_salinity_psu,
+        "boat_modem_depth_m": boat_modem_depth_m,
         "tow_offset_m": tow_offset_m,
         "tow_heading_source": tow_heading_source,
         "tow_heading_sources": list(VALID_TOW_HEADING_SOURCES),
@@ -9781,6 +9859,396 @@ class AutopilotPositionFeed:
 _autopilot_position = AutopilotPositionFeed()
 
 
+# --- Acoustic range, boat to fish (Succorfish Delphis) -----------------
+#
+# The fish's modem pings the boat's, which answers on its own: the boat
+# unit needs power only. Each range is logged next to the slant range the
+# tether model predicts at that moment, so every survey measures the
+# model's layback error. Log only: nothing here feeds the estimate yet.
+# Simulator study (Simulator/analysis/range_aiding.py): the model's error
+# is >90% sideways, which a range cannot see, so the value of the range is
+# as layback truth rather than as a position fix.
+ACOUSTIC_LOG_HEADER = [
+    "utc", "label", "peer", "result", "counts", "sound_speed_mps", "c_source",
+    "water_temp_c", "fish_depth_m", "slant_m", "horizontal_m", "model_slant_m",
+    "residual_m", "model_unc_m", "turning", "slack", "lqi", "doppler", "elapsed_s",
+]
+ACOUSTIC_RETRY_OPEN_S = 5.0
+ACOUSTIC_RESIDUAL_WINDOW_S = 60.0
+ACOUSTIC_FRESH_S = 5.0
+ACOUSTIC_MIN_WATER_TEMP_C = 0.5    # get_baro_data() reports 0.0 on failure
+DELPHIS_BENCH_MAX_COUNT = 200
+
+
+def delphis_ports():
+    """Candidate serial ports for the modem, stable names first."""
+    found = sorted(glob.glob("/dev/serial/by-id/*"))
+    for pattern in ("/dev/ttyUSB*", "/dev/ttyACM*"):
+        found += sorted(glob.glob(pattern))
+    return found
+
+
+class AcousticRanger:
+    """Owns the fish-side modem: field ranging while armed, bench commands
+    on demand. One lock serialises every use of the serial port."""
+
+    def __init__(self, client_factory=None, armed_fn=None, temp_fn=None,
+                 depth_fn=None, estimate_fn=None, writer_fn=None,
+                 log_fn=None, clock=time.monotonic):
+        self._client_factory = client_factory or (lambda port: delphis.DelphisClient(port))
+        self._armed_fn = armed_fn or (lambda: bool(_cached_heartbeat_snapshot().get("armed")))
+        self._temp_fn = temp_fn or get_baro_data
+        self._depth_fn = depth_fn or _get_towfish_depth_m
+        self._estimate_fn = estimate_fn or (lambda: _towfish_position.estimate())
+        self._writer_fn = writer_fn or get_default_writer
+        self._log_fn = log_fn or self._append_csv
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._client = None
+        self._client_port = None
+        self._next_open = 0.0
+        self._residuals = collections.deque()
+        self.state = "off"
+        self.error = None
+        self.ok_count = 0
+        self.timeout_count = 0
+        self.timeout_streak = 0
+        self.last = None
+        self.last_at = None
+        self.modem = None              # last $? reply of the fish unit
+        self.bench = {"running": False, "progress": 0, "count": 0,
+                      "result": None, "history": []}
+
+    # -- thread ---------------------------------------------------------
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="acoustic-range")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _run(self):
+        while not self._stop.is_set():
+            t0 = self._clock()
+            try:
+                self.tick(t0)
+            except Exception as e:
+                self.error = str(e)
+                logger.debug("Acoustic range tick failed: %s", e)
+            period = 1.0 / max(0.2, float(delphis_rate_hz or 1.0))
+            self._stop.wait(max(0.05, period - (self._clock() - t0)))
+
+    def _ensure_client(self, now):
+        port = delphis_port
+        if not port:
+            self._close()
+            self.state = "off"
+            return None
+        if self._client is not None and self._client_port == port:
+            return self._client
+        self._close()
+        if now < self._next_open:
+            return None
+        try:
+            self._client = self._client_factory(port)
+            self._client_port = port
+            self.error = None
+            logger.info("Delphis modem opened on %s", port)
+            return self._client
+        except Exception as e:
+            self._next_open = now + ACOUSTIC_RETRY_OPEN_S
+            self.state = "error"
+            self.error = f"cannot open {port}: {e}"
+            return None
+
+    def _close(self):
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:
+                pass
+        self._client = None
+        self._client_port = None
+
+    def tick(self, now):
+        with self._lock:
+            if self.bench["running"]:
+                return
+            client = self._ensure_client(now)
+            if client is None:
+                return
+            if not self._armed_fn():
+                self.state = "idle"
+                return
+            self.state = "ranging"
+            self.range_once(now, label="field")
+
+    # -- one range --------------------------------------------------------
+    def _sound_speed(self, medium="sea", temp_c=None, depth_m=None):
+        """(c, source, temp used)."""
+        if medium in ("air", "fresh") and temp_c is not None:
+            return delphis.sound_speed(medium, temp_c), medium, temp_c
+        t = temp_c if temp_c is not None else self._temp_fn()
+        if t is None or t < ACOUSTIC_MIN_WATER_TEMP_C:
+            return delphis.DEFAULT_SOUND_SPEED, "default", None
+        d = max(0.0, float(depth_m or 0.0)) / 2.0     # mean along the path
+        return (delphis.sound_speed_seawater(t, water_salinity_psu, d),
+                "temperature", t)
+
+    def measure(self, reply, now, label=None, medium="sea", temp_c=None):
+        """Turn a ping reply into a logged record (dict)."""
+        rec = {"utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+               "label": label, "peer": delphis_peer,
+               "result": reply.get("kind"), "elapsed_s": reply.get("elapsed_s")}
+        if reply.get("kind") != "range":
+            self.timeout_count += 1
+            self.timeout_streak += 1
+            return rec
+        self.ok_count += 1
+        self.timeout_streak = 0
+        depth = self._depth_fn() if medium == "sea" else None
+        c, src, t = self._sound_speed(medium, temp_c, depth)
+        slant = delphis.range_m(reply["counts"], c)
+        rec.update({"counts": reply["counts"], "sound_speed_mps": round(c, 2),
+                    "c_source": src, "water_temp_c": t,
+                    "fish_depth_m": depth, "slant_m": round(slant, 3)})
+        if medium == "sea":
+            dz = None if depth is None else float(depth) - float(boat_modem_depth_m)
+            horiz = slant if dz is None else math.sqrt(max(slant * slant - dz * dz, 0.0))
+            rec["horizontal_m"] = round(horiz, 3)
+            est = self._estimate_fn()
+            if est is not None:
+                _stamp, blat, blon, e = est
+                h_pred = _haversine_m(blat, blon, e["lat"], e["lon"])
+                model = math.sqrt(h_pred * h_pred + (dz or 0.0) ** 2)
+                rec.update({"model_slant_m": round(model, 3),
+                            "residual_m": round(slant - model, 3),
+                            "model_unc_m": e.get("uncertainty_m"),
+                            "turning": e.get("turning"), "slack": e.get("slack")})
+                self._residuals.append((now, slant - model))
+        while self._residuals and now - self._residuals[0][0] > ACOUSTIC_RESIDUAL_WINDOW_S:
+            self._residuals.popleft()
+        return rec
+
+    def range_once(self, now, label=None, medium="sea", temp_c=None):
+        reply = self._client.ping(delphis_peer)
+        rec = self.measure(reply, now, label, medium, temp_c)
+        self.last, self.last_at = rec, now
+        if label == "field":
+            self._log_fn(rec)
+            if rec.get("slant_m") is not None:
+                try:
+                    w = self._writer_fn()
+                    w.named_value_float("ACRNG", rec["slant_m"])
+                    if rec.get("residual_m") is not None:
+                        w.named_value_float("ACRES", rec["residual_m"])
+                except Exception as e:
+                    logger.debug("Acoustic NVAL failed: %s", e)
+        return rec
+
+    def _append_csv(self, rec, name=None):
+        try:
+            out_dir, _ = _resolve_recording_dir(subfolder=_survey_day_subfolder())
+            os.makedirs(out_dir, exist_ok=True)
+            path = os.path.join(out_dir, name or f"acoustic_range_{datetime.now():%Y%m%d}.csv")
+            new = not os.path.exists(path) or os.path.getsize(path) == 0
+            with open(path, "a", newline="") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(ACOUSTIC_LOG_HEADER)
+                w.writerow([rec.get(k, "") if rec.get(k) is not None else ""
+                            for k in ACOUSTIC_LOG_HEADER])
+            return path
+        except Exception as e:
+            logger.debug("Acoustic range log write failed: %s", e)
+            return None
+
+    # -- bench ----------------------------------------------------------
+    def bench_command(self, action, addr=None):
+        """Status, id, noise, ping, LQI on, or set the fish unit's address."""
+        with self._lock:
+            if self.bench["running"]:
+                raise RuntimeError("a burst is running")
+            client = self._ensure_client(self._clock())
+            if client is None:
+                raise RuntimeError(self.error or "no modem port set")
+            if action == "status":
+                r = client.status()
+                if r.get("kind") == "status":
+                    self.modem = r
+                return r
+            if action == "id":
+                return client.unique_id()
+            if action == "noise":
+                return client.noise()
+            if action == "lqi":
+                return client.set_lqi(True)
+            if action == "set_address":
+                return client.set_address(int(addr))
+            if action == "ping":
+                return self.range_once(self._clock(), label="bench")
+            raise ValueError(f"unknown action {action!r}")
+
+    def start_burst(self, count, distance_m=None, medium="air", temp_c=None):
+        count = max(1, min(DELPHIS_BENCH_MAX_COUNT, int(count)))
+        if medium not in ("air", "fresh", "sea"):
+            raise ValueError("medium must be air, fresh or sea")
+        if medium in ("air", "fresh") and temp_c is None:
+            raise ValueError("give the air or water temperature")
+        with self._lock:
+            if self.bench["running"]:
+                raise RuntimeError("a burst is already running")
+            if self._ensure_client(self._clock()) is None:
+                raise RuntimeError(self.error or "no modem port set")
+            self.bench.update({"running": True, "progress": 0, "count": count,
+                               "result": None})
+        threading.Thread(target=self._burst, daemon=True, name="delphis-burst",
+                         args=(count, distance_m, medium, temp_c)).start()
+
+    def _burst(self, count, distance_m, medium, temp_c):
+        label = f"bench {medium} {distance_m if distance_m is not None else '?'} m"
+        name = f"delphis_bench_{datetime.now():%Y%m%d_%H%M%S}.csv"
+        ranges, recs = [], []
+        try:
+            for i in range(count):
+                with self._lock:
+                    rec = self.range_once(self._clock(), label=label,
+                                          medium=medium, temp_c=temp_c)
+                recs.append(rec)
+                self._log_fn(rec, name)
+                if rec.get("slant_m") is not None:
+                    ranges.append(rec["slant_m"])
+                self.bench["progress"] = i + 1
+            self.bench["result"] = summarize_burst(ranges, count, distance_m, medium,
+                                                   temp_c, recs)
+            self.bench["result"]["file"] = name
+            hist = [h for h in self.bench["history"]
+                    if h.get("distance_m") != distance_m or h.get("medium") != medium]
+            hist.append(self.bench["result"])
+            self.bench["history"] = hist[-20:]
+        except Exception as e:
+            self.bench["result"] = {"error": str(e)}
+        finally:
+            self.bench["running"] = False
+
+    # -- status ---------------------------------------------------------
+    def snapshot(self, now=None):
+        now = self._clock() if now is None else now
+        last = self.last
+        fresh = self.last_at is not None and now - self.last_at <= ACOUSTIC_FRESH_S
+        res = [r for _, r in self._residuals]
+        return {
+            "configured": bool(delphis_port),
+            "port": delphis_port or None,
+            "peer": delphis_peer,
+            "state": self.state,
+            "error": self.error,
+            "ok_count": self.ok_count,
+            "timeout_count": self.timeout_count,
+            "timeout_streak": self.timeout_streak,
+            "last": last if fresh else None,
+            "residual_mean_60s": round(sum(res) / len(res), 3) if res else None,
+            "residual_n_60s": len(res),
+            "modem": self.modem,
+            "bench": {k: v for k, v in self.bench.items()},
+            "fit": fit_bench(self.bench["history"]),
+        }
+
+
+def summarize_burst(ranges, count, distance_m, medium, temp_c, recs=None):
+    """Mean, spread and timeouts of one bench burst."""
+    n = len(ranges)
+    out = {"distance_m": distance_m, "medium": medium, "temp_c": temp_c,
+           "count": count, "ok": n, "timeouts": count - n}
+    if recs:
+        cs = [r["sound_speed_mps"] for r in recs if r.get("sound_speed_mps")]
+        out["sound_speed_mps"] = cs[0] if cs else None
+    if n:
+        srt = sorted(ranges)
+        mean = sum(ranges) / n
+        out["mean_m"] = round(mean, 4)
+        out["median_m"] = round(srt[n // 2] if n % 2 else (srt[n // 2 - 1] + srt[n // 2]) / 2, 4)
+        out["std_m"] = round(math.sqrt(sum((r - mean) ** 2 for r in ranges) / (n - 1)), 4) if n > 1 else 0.0
+        if distance_m is not None:
+            out["bias_m"] = round(mean - float(distance_m), 4)
+    return out
+
+
+def fit_bench(history):
+    """Least-squares measured = slope x tape + offset over bursts with a
+    tape distance (per medium; the most recent medium with >= 2 points)."""
+    pts = [(float(h["distance_m"]), h["mean_m"], h["medium"]) for h in history
+           if h.get("distance_m") is not None and h.get("mean_m") is not None]
+    if not pts:
+        return None
+    medium = pts[-1][2]
+    xy = [(x, y) for x, y, m in pts if m == medium]
+    if len(xy) < 2:
+        return None
+    n = len(xy)
+    mx = sum(x for x, _ in xy) / n
+    my = sum(y for _, y in xy) / n
+    sxx = sum((x - mx) ** 2 for x, _ in xy)
+    if sxx <= 0:
+        return None
+    slope = sum((x - mx) * (y - my) for x, y in xy) / sxx
+    offset = my - slope * mx
+    rms = math.sqrt(sum((y - (slope * x + offset)) ** 2 for x, y in xy) / n)
+    return {"medium": medium, "points": n, "slope": round(slope, 5),
+            "offset_m": round(offset, 4), "rms_m": round(rms, 4)}
+
+
+_acoustic_ranger = AcousticRanger()
+
+
+@app.route('/delphis', methods=['GET'])
+def delphis_state():
+    snap = _acoustic_ranger.snapshot()
+    snap["ports"] = delphis_ports()
+    return jsonify(snap)
+
+
+@app.route('/delphis/command', methods=['POST'])
+def delphis_command():
+    data = request.get_json(silent=True) or {}
+    try:
+        reply = _acoustic_ranger.bench_command(str(data.get("action", "")),
+                                               data.get("addr"))
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 400
+    return jsonify({"success": True, "reply": _json_safe(reply)})
+
+
+@app.route('/delphis/burst', methods=['POST'])
+def delphis_burst():
+    data = request.get_json(silent=True) or {}
+    try:
+        dist = data.get("distance_m")
+        temp = data.get("temp_c")
+        _acoustic_ranger.start_burst(
+            data.get("count", 50),
+            None if dist in (None, "") else float(dist),
+            str(data.get("medium", "air")),
+            None if temp in (None, "") else float(temp))
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 400
+    return jsonify({"success": True})
+
+
+def _json_safe(obj):
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (bytes, bytearray)):
+        return bytes(obj).decode("latin-1")
+    return obj
+
+
 # --- Startup optics preset -------------------------------------------
 _STARTUP_OPTICS_MAX_ATTEMPTS = 20
 _STARTUP_OPTICS_RETRY_S = 3.0
@@ -10478,6 +10946,9 @@ def get_status():
             # (logged, never used by the EKF), and the one-time restart
             # prompt after GPS1_TYPE changes.
             "autopilot_position": _autopilot_position.snapshot(),
+            # Boat-to-fish acoustic range against the model's prediction
+            # (log only).
+            "acoustic_range": _json_safe(_acoustic_ranger.snapshot()),
             # Result of the startup towfish parameter enforcement pass.
             # An operator seeing corrections here after every boot is
             # being told something else keeps resetting the autopilot.
@@ -11591,6 +12062,12 @@ if __name__ == '__main__':
         _autopilot_position.start()
     except Exception as e:
         logger.warning(f"Autopilot position feed failed to start: {e}")
+
+    # Acoustic range to the boat, when a Delphis modem port is configured.
+    try:
+        _acoustic_ranger.start()
+    except Exception as e:
+        logger.warning(f"Acoustic ranger failed to start: {e}")
 
     # Re-assert the towfish parameter targets. ArduSub's stock values
     # describe a thruster ROV, and mission 241 proved that leaving the

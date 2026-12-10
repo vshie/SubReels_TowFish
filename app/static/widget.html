@@ -1001,6 +1001,7 @@
                 <span class="aux off" id="posState">--</span>
             </div>
             <div class="hint" id="posHint"></div>
+            <div class="hint" id="acRangeLine" style="display:none;"></div>
         </div>
 
         <div class="section">
@@ -2056,6 +2057,27 @@ async function pollStatus() {
         const apEl = $('apNotice');
         apEl.textContent = apPrompt;
         apEl.classList.toggle('on', !!apPrompt);
+        // Acoustic range against the model, only when a modem is configured.
+        const ar = data.acoustic_range || {};
+        const arEl = $('acRangeLine');
+        if (ar.configured) {
+            const last = ar.last || null;
+            let txt;
+            if (last && last.slant_m != null) {
+                txt = `ACOUSTIC ${last.slant_m.toFixed(2)} m`;
+                if (last.model_slant_m != null) txt += ` \u00b7 MODEL ${last.model_slant_m.toFixed(2)} m`;
+            } else if (ar.state === 'ranging' && ar.timeout_streak > 0) {
+                txt = 'ACOUSTIC no reply';
+            } else if (ar.state === 'error') {
+                txt = 'ACOUSTIC modem not connected';
+            } else {
+                txt = ar.state === 'idle' ? 'ACOUSTIC ready (disarmed)' : 'ACOUSTIC --';
+            }
+            arEl.textContent = txt;
+            arEl.style.display = '';
+        } else {
+            arEl.style.display = 'none';
+        }
         surfHintEl.style.display = showHint ? '' : 'none';
 
         // Rec lamp

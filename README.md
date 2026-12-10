@@ -273,6 +273,40 @@ under "Position in the fish log".
 For logs recorded before this, `tools/fish_log_add_position.py` writes the
 same estimate into a copy of a fish log from the boat's log.
 
+### Acoustic range to the boat (Succorfish Delphis)
+
+Optional. A Succorfish Delphis acoustic modem on the fish pings a second one
+on the boat. The fish unit connects to the Pi through a USB-RS232 adapter. The
+boat unit needs only 5 V power, because it answers pings on its own. Choose
+the fish unit's port under **Acoustic range** in the setup console.
+
+**What it does:** while the fish is armed, it pings twice a second. It works
+out the slant range using a speed of sound from the fish's water temperature
+and the salinity setting. Each range is logged next to the range the tether
+model predicts at that moment, to:
+- `acoustic_range_YYYYMMDD.csv` in the survey folder;
+- `ACRNG` (range) and `ACRES` (measured minus model) in the fish's dataflash
+  log;
+- a one-line readout in the widget.
+
+It is log only: the position estimate is unchanged.
+
+**Why log, not fuse:** a simulator study (`Simulator/analysis/range_aiding.py`)
+on the 4 Dec track found over 90% of the model's error is sideways, which a
+single range cannot see. So range alone improves the estimate only about 5%.
+Its value is as the first field measurement of the model's layback. Run
+`range_aiding.py --range-log` on the CSVs after a survey.
+
+**Bench test (in air, as the vendor recommends):**
+1. Set each unit's address from the console's bench panel, with the boat unit
+   on the adapter first (the boat's default address is 1).
+2. Point the faces at each other.
+3. Run bursts at taped distances up to 5 m with the air temperature entered.
+   The console fits slope and offset over the bursts.
+
+`tools/delphis_bench.py` does the same from a laptop. The modem ignores
+commands for 6 s after power-up while its bootloader listens.
+
 Reads and writes go over `mavlink2rest` on each vehicle — the towfish through
 `host.docker.internal`, the boat through the configured tow vehicle IP. A write
 is only reported as successful once the autopilot echoes back a fresh

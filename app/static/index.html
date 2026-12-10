@@ -725,6 +725,19 @@
         }
         .ap-notice.on { display: block; }
 
+        .ac-out {
+            margin-top: 8px;
+            padding: 8px 10px;
+            border: 1px solid var(--ink-dim);
+            border-radius: 5px;
+            font: 12px var(--mono);
+            color: var(--ink);
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            min-height: 2.2em;
+        }
+        .ac-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
         .error-box {
             display: none;
             background: #2b0808;
@@ -1085,6 +1098,106 @@
             </div>
         </div>
 
+        <!-- Delphis acoustic modem: boat-to-fish range -->
+        <div class="section">
+            <div class="section-title">
+                <span>ACOUSTIC RANGE (DELPHIS)</span>
+                <span class="aux" id="acState">--</span>
+            </div>
+            <div class="field-grid">
+                <div class="field">
+                    <label for="acPort">FISH MODEM PORT</label>
+                    <div class="field-row">
+                        <select id="acPort"><option value="">Off</option></select>
+                        <button class="btn" id="acPortSave">SAVE</button>
+                        <span class="saved" id="acPortSaved">OK</span>
+                    </div>
+                    <div class="hint">The USB-RS232 adapter for the fish's modem. Off stops all ranging.</div>
+                </div>
+                <div class="field">
+                    <label for="acPeer">BOAT MODEM ADDRESS</label>
+                    <div class="field-row">
+                        <input type="number" id="acPeer" min="0" max="255" step="1" autocomplete="off">
+                        <button class="btn" id="acPeerSave">SAVE</button>
+                        <span class="saved" id="acPeerSaved">OK</span>
+                    </div>
+                    <div class="hint">The boat unit answers pings on power alone. Set its address once on the bench.</div>
+                </div>
+                <div class="field">
+                    <label for="acSalinity">SALINITY</label>
+                    <div class="field-row">
+                        <input type="number" id="acSalinity" min="0" max="42" step="0.5" autocomplete="off">
+                        <span class="unit">PSU</span>
+                        <button class="btn" id="acSalinitySave">SAVE</button>
+                        <span class="saved" id="acSalinitySaved">OK</span>
+                    </div>
+                    <div class="hint">With the fish's water temperature this sets the speed of sound (35 for open ocean).</div>
+                </div>
+                <div class="field">
+                    <label for="acBoatDepth">BOAT MODEM DEPTH</label>
+                    <div class="field-row">
+                        <input type="number" id="acBoatDepth" min="0" max="5" step="0.05" autocomplete="off">
+                        <span class="unit">m</span>
+                        <button class="btn" id="acBoatDepthSave">SAVE</button>
+                        <span class="saved" id="acBoatDepthSaved">OK</span>
+                    </div>
+                    <div class="hint">Boat transducer below the waterline.</div>
+                </div>
+            </div>
+            <div class="hint">
+                While armed, the fish pings the boat twice a second. Each range is logged next to the
+                range the tether model predicts (<code>acoustic_range_*.csv</code>, and
+                <code>ACRNG</code>/<code>ACRES</code> in the fish's dataflash log). Log only: it does
+                not change the position estimate.
+            </div>
+
+            <div class="calc">
+                <div class="calc-title">BENCH TEST</div>
+                <div class="ac-buttons">
+                    <button class="btn" data-ac="status">STATUS</button>
+                    <button class="btn" data-ac="id">UNIT ID</button>
+                    <button class="btn" data-ac="noise">NOISE</button>
+                    <button class="btn" data-ac="lqi">LINK QUALITY ON</button>
+                    <button class="btn" data-ac="ping">PING ONCE</button>
+                </div>
+                <div class="field-grid" style="margin-top:10px">
+                    <div class="field">
+                        <label for="acSetAddr">SET THIS MODEM'S ADDRESS</label>
+                        <div class="field-row">
+                            <input type="number" id="acSetAddr" min="0" max="255" step="1" placeholder="2" autocomplete="off">
+                            <button class="btn" id="acSetAddrBtn">SET</button>
+                        </div>
+                        <div class="hint">Plug the boat unit in here first and set it to the boat address, then the fish unit to another.</div>
+                    </div>
+                    <div class="field">
+                        <label for="acDist">BURST: TAPE DISTANCE</label>
+                        <div class="field-row">
+                            <input type="number" id="acDist" min="0" step="0.01" placeholder="3.00" autocomplete="off">
+                            <span class="unit">m</span>
+                            <input type="number" id="acCount" min="1" max="200" step="1" value="50" autocomplete="off" style="max-width:5em">
+                            <span class="unit">pings</span>
+                        </div>
+                    </div>
+                    <div class="field">
+                        <label for="acMedium">BURST: MEDIUM</label>
+                        <div class="field-row">
+                            <select id="acMedium">
+                                <option value="air">Air</option>
+                                <option value="fresh">Fresh water</option>
+                                <option value="sea">Sea water</option>
+                            </select>
+                            <input type="number" id="acTemp" step="0.5" placeholder="21" autocomplete="off" style="max-width:5em">
+                            <span class="unit">&deg;C</span>
+                            <button class="btn" id="acBurst">RUN</button>
+                        </div>
+                        <div class="hint">In air, point the faces at each other (vendor: good to 5&nbsp;m).</div>
+                    </div>
+                </div>
+                <div class="ac-out" id="acOut">--</div>
+                <div class="ac-out" id="acHist">No bursts yet.</div>
+            </div>
+        </div>
+
         <!-- Parameter checker -->
         <div class="section">
             <div class="section-title">
@@ -1337,6 +1450,11 @@ async function loadConfig() {
         if (d.surf_max_depth_m != null) $('surfMaxDepth').value = Number(d.surf_max_depth_m).toFixed(0);
         if (d.tether_length_m != null) $('tetherLength').value = Number(d.tether_length_m).toFixed(0);
         if (d.autopilot_position_feed != null) $('apFeed').value = d.autopilot_position_feed ? 'on' : 'off';
+        if (d.delphis_peer != null) $('acPeer').value = d.delphis_peer;
+        if (d.water_salinity_psu != null) $('acSalinity').value = d.water_salinity_psu;
+        if (d.boat_modem_depth_m != null) $('acBoatDepth').value = d.boat_modem_depth_m;
+        acSavedPort = d.delphis_port || '';
+        refreshDelphis();
         if (d.tow_position_mode) markPositionMode(d.tow_position_mode);
         if (d.transect_spacing_m != null) $('transectSpacing').value = d.transect_spacing_m > 0 ? Number(d.transect_spacing_m).toFixed(1) : '';
     } catch (e) {
@@ -1503,6 +1621,83 @@ $('surfMaxDepthSave').addEventListener('click', () => {
 $('surfMaxDepth').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') $('surfMaxDepthSave').click();
 });
+
+// --- Delphis acoustic modem ---------------------------------------------
+let acSavedPort = '';
+const AC_STATES = { off: 'OFF', idle: 'READY (DISARMED)', ranging: 'RANGING', error: 'ERROR' };
+function acText(r) {
+    if (r == null) return '--';
+    return Object.entries(r).map(([k, v]) => `${k}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : v}`).join('\n');
+}
+function renderDelphis(d) {
+    const sel = $('acPort');
+    if (sel !== document.activeElement) {
+        const want = acSavedPort;
+        const opts = [''].concat(d.ports || []);
+        if (want && !opts.includes(want)) opts.push(want);
+        sel.innerHTML = opts.map((p) => `<option value="${p}">${p ? p.replace('/dev/serial/by-id/', '') : 'Off'}</option>`).join('');
+        sel.value = want;
+    }
+    let st = AC_STATES[d.state] || String(d.state || '--').toUpperCase();
+    if (d.error) st += ` \u00b7 ${d.error}`;
+    $('acState').textContent = st;
+    const b = d.bench || {};
+    if (b.running) $('acOut').textContent = `Burst running: ${b.progress}/${b.count}`;
+    const hist = b.history || [];
+    if (hist.length) {
+        const rows = hist.map((h) => `${h.medium.padEnd(5)} tape ${h.distance_m ?? '?'} m  mean ${h.mean_m ?? '--'}  sd ${h.std_m ?? '--'}  bias ${h.bias_m ?? '--'}  ok ${h.ok}/${h.count}`);
+        if (d.fit) rows.push(`fit (${d.fit.medium}, ${d.fit.points} distances): slope ${d.fit.slope}, offset ${d.fit.offset_m} m, rms ${d.fit.rms_m} m`);
+        $('acHist').textContent = rows.join('\n');
+    }
+    if (!b.running && b.result && acBurstWatching) {
+        acBurstWatching = false;
+        $('acOut').textContent = acText(b.result);
+    }
+}
+let acBurstWatching = false;
+async function refreshDelphis() {
+    try { renderDelphis(await getJson('/delphis')); } catch (e) { /* page still works */ }
+}
+async function acCommand(action, extra) {
+    $('acOut').textContent = `${action}...`;
+    try {
+        const r = await postJson('/delphis/command', Object.assign({ action }, extra || {}));
+        $('acOut').textContent = acText(r.reply);
+        clearError();
+    } catch (e) {
+        $('acOut').textContent = `Failed: ${e.message}`;
+    }
+    refreshDelphis();
+}
+document.querySelectorAll('[data-ac]').forEach((btn) => btn.addEventListener('click', () => acCommand(btn.dataset.ac)));
+$('acSetAddrBtn').addEventListener('click', () => {
+    const a = parseInt($('acSetAddr').value, 10);
+    if (Number.isFinite(a)) acCommand('set_address', { addr: a });
+});
+$('acBurst').addEventListener('click', async () => {
+    const body = { count: parseInt($('acCount').value, 10) || 50, medium: $('acMedium').value,
+                   distance_m: $('acDist').value, temp_c: $('acTemp').value };
+    try {
+        await postJson('/delphis/burst', body);
+        acBurstWatching = true;
+        $('acOut').textContent = 'Burst started...';
+    } catch (e) {
+        $('acOut').textContent = `Failed: ${e.message}`;
+    }
+});
+$('acPortSave').addEventListener('click', () => {
+    acSavedPort = $('acPort').value;
+    saveConfigField({ delphis_port: acSavedPort }, 'acPortSaved');
+});
+for (const [inp, key, badge] of [['acPeer', 'delphis_peer', 'acPeerSaved'],
+                                 ['acSalinity', 'water_salinity_psu', 'acSalinitySaved'],
+                                 ['acBoatDepth', 'boat_modem_depth_m', 'acBoatDepthSaved']]) {
+    $(`${inp}Save`).addEventListener('click', () => {
+        const v = parseFloat($(inp).value);
+        if (Number.isFinite(v)) saveConfigField({ [key]: v }, badge);
+    });
+}
+setInterval(refreshDelphis, 2000);
 
 $('apFeed').addEventListener('change', (e) => {
     saveConfigField({ autopilot_position_feed: e.target.value === 'on' }, 'apFeedSaved');
